@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  test-and-build:
+    name: Format, Vet, Race Test & Static Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Check gofmt formatting
+        run: |
+          set -euo pipefail
+          UNFORMATTED="$(gofmt -l .)"
+          if [ -n "${UNFORMATTED}" ]; then
+            echo "Unformatted Go files:" >&2
+            echo "${UNFORMATTED}" >&2
+            exit 1
+          fi
+
+      - name: Run go vet (offline)
+        run: |
+          set -euo pipefail
+          GOPROXY=off go vet ./...
+
+      - name: Run unit tests with race detector (offline)
+        run: |
+          set -euo pipefail
+          GOPROXY=off go test -v -race -count=1 ./...
+
+      - name: Build static clerk binary (offline)
+        run: |
+          set -euo pipefail
+          mkdir -p bin
+          CGO_ENABLED=0 GOPROXY=off go build -trimpath -o bin/clerk ./cmd/clerk
+          ./bin/clerk --help >/dev/null || true
