@@ -13,8 +13,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/contribute-sh/clerk/gitproof"
-	"github.com/contribute-sh/clerk/ledger"
+	"github.com/contribute-sh/arbiter/gitproof"
+	"github.com/contribute-sh/arbiter/ledger"
 )
 
 // Required check names (ALL 5 execute on EVERY PR kind; 0 skipped checks).
@@ -512,7 +512,7 @@ func evalScopeUpkeep(in CheckInput, owner *ledger.Owner, fail func(code, msg str
 
 func evalScopeReverts(in CheckInput, owner *ledger.Owner, fail func(code, msg string)) {
 	if owner != nil && owner.OwnerID != in.State.Meta.StewardOwnerID && owner.OwnerID != in.State.Meta.DeputyOwnerID && owner.OwnerID != in.State.Meta.StopHolderOwnerID && !owner.IsStopHolder {
-		fail(ledger.RefusalNotStewardOrDeputy, "only Clerk or Stop Holder/Steward/Deputy can open Revert PRs")
+		fail(ledger.RefusalNotStewardOrDeputy, "only Arbiter or Stop Holder/Steward/Deputy can open Revert PRs")
 	}
 	if strings.TrimSpace(in.Reason) == "" {
 		fail("MISSING_REASON_HEADER", "Revert PR requires a non-empty Reason:")

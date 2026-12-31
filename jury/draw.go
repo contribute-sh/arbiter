@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/contribute-sh/clerk/ledger"
+	"github.com/contribute-sh/arbiter/ledger"
 )
 
 // DrawOptions configures deterministic SHA-256 seeded multi-family reviewer drawing (G2 & G5).
@@ -39,7 +39,7 @@ type ExcludedCandidate struct {
 	Reason      string `json:"reason"`
 }
 
-// DrawResult is the deterministic output of `clerk draw`.
+// DrawResult is the deterministic output of `arbiter draw`.
 type DrawResult struct {
 	PRNumber             int                 `json:"pr_number"`
 	Seed                 string              `json:"seed"`

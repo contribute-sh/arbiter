@@ -51,9 +51,9 @@ jobs:
           set -euo pipefail
           GOPROXY=off go test -v -race -count=1 ./...
 
-      - name: Build static clerk binary (offline)
+      - name: Build static arbiter binary (offline)
         run: |
           set -euo pipefail
           mkdir -p bin
-          CGO_ENABLED=0 GOPROXY=off go build -trimpath -o bin/clerk ./cmd/clerk
-          ./bin/clerk --help >/dev/null || true
+          CGO_ENABLED=0 GOPROXY=off go build -trimpath -o bin/arbiter ./cmd/arbiter
+          ./bin/arbiter --help >/dev/null || true

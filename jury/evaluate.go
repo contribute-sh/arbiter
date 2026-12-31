@@ -50,7 +50,7 @@ type EvalOptions struct {
 	RequireFreshCases bool // Default true
 }
 
-// Verdict is the deterministic JSON output of `clerk evaluate-jury`.
+// Verdict is the deterministic JSON output of `arbiter evaluate-jury`.
 type Verdict struct {
 	Passed              bool               `json:"passed"`
 	BallotCount         int                `json:"ballot_count"`

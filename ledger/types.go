@@ -91,7 +91,7 @@ const (
 // SemverTagPattern validates release tags of form vX.Y.Z (with optional prerelease).
 var SemverTagPattern = regexp.MustCompile(`^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?$`)
 
-// HandbackReason is the exact 6-value enum aligned between v1.0 and v2.0 Clerk.
+// HandbackReason is the exact 6-value enum aligned between v1.0 and v2.0 Arbiter.
 type HandbackReason string
 
 const (
@@ -587,7 +587,7 @@ type MergeRecord struct {
 	HeadSHA            string       `json:"head_sha"`
 	BaseSHA            string       `json:"base_sha"`
 	MergedByOwner      int64        `json:"merged_by_owner_id"`
-	MergedByClerk      bool         `json:"merged_by_clerk,omitempty"`
+	MergedByArbiter    bool         `json:"merged_by_arbiter,omitempty"`
 	MergedAt           time.Time    `json:"merged_at"`
 	CommentID          int64        `json:"comment_id"`
 	HumanMinutes       int          `json:"human_minutes,omitempty"`
@@ -717,7 +717,8 @@ type Event struct {
 	ActorAccountID int64     `json:"actor_account_id,omitempty"`
 	ActorLogin     string    `json:"actor_login,omitempty"`
 	VirtualActor   string    `json:"virtual_actor,omitempty"`
-	IsClerk        bool      `json:"is_clerk,omitempty"`
+	IsArbiter      bool      `json:"is_arbiter,omitempty"`
+	LegacyIsClerk  bool      `json:"is_clerk,omitempty"`
 	CommentBody    string    `json:"comment_body,omitempty"`
 
 	// init_system fields
@@ -939,4 +940,9 @@ func (s *LedgerState) MarshalDeterministicJSON() ([]byte, error) {
 		return nil, fmt.Errorf("marshal ledger state: %w", err)
 	}
 	return append(b, '\n'), nil
+}
+
+// IsSystemArbiter returns true if the event was emitted by Arbiter (accepting legacy is_clerk ledger lines).
+func (e Event) IsSystemArbiter() bool {
+	return e.IsArbiter || e.LegacyIsClerk
 }

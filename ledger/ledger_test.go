@@ -1,6 +1,7 @@
 package ledger
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -126,9 +127,9 @@ func TestSelfFixableObjectionAndDisputeJury(t *testing.T) {
 		Event{CommentID: 15, CreatedAt: t0.Add(6 * time.Minute), Type: "pr_synchronize", PRNumber: 20, HeadSHA: "mid222", ChangedFiles: []string{"pkg/parse.go"}, ChecksGreen: false},
 		// Push WITH checks_green + regression case committed -> auto-resolves as resolved_by_builder (#9)!
 		Event{CommentID: 16, CreatedAt: t0.Add(7 * time.Minute), Type: "pr_synchronize", PRNumber: 20, HeadSHA: "fix333", ChangedFiles: []string{"pkg/parse.go", "tests/fresh/c03-double-open.json"}, ChecksGreen: true},
-		// Confirm fixed head + Clerk auto-merge (0 human rulings!)
+		// Confirm fixed head + Arbiter auto-merge (0 human rulings!)
 		Event{CommentID: 17, CreatedAt: t0.Add(8 * time.Minute), Type: "confirm", PRNumber: 20, VirtualActor: "grok-a", HeadSHA: "fix333", Rationale: "Regression fixed", FreshCasePath: "tests/fresh/c03-double-open.json"},
-		Event{CommentID: 18, CreatedAt: t0.Add(9 * time.Minute), Type: "merge", PRNumber: 20, IsClerk: true, HeadSHA: "fix333", MergeCommitSHA: "merge333"},
+		Event{CommentID: 18, CreatedAt: t0.Add(9 * time.Minute), Type: "merge", PRNumber: 20, IsArbiter: true, HeadSHA: "fix333", MergeCommitSHA: "merge333"},
 	)
 
 	st, _, err := ReduceEvents(evs)
@@ -282,7 +283,7 @@ func TestG5DutyCalibrationProbationAndRecidivism(t *testing.T) {
 		Event{CommentID: 12, CreatedAt: t0.Add(3 * time.Minute), Type: "claim", IssueNumber: 1, VirtualActor: "gpt-a"},
 		Event{CommentID: 13, CreatedAt: t0.Add(4 * time.Minute), Type: "pr_opened", PRNumber: 10, PRKind: PRKindBuild, IssueNumber: 1, VirtualActor: "gpt-a", HeadSHA: "h10"},
 		Event{CommentID: 14, CreatedAt: t0.Add(5 * time.Minute), Type: "confirm", PRNumber: 10, VirtualActor: "grok-a", HeadSHA: "h10", Rationale: "ok", FreshCasePath: "tests/fresh/1.json"},
-		Event{CommentID: 15, CreatedAt: t0.Add(6 * time.Minute), Type: "merge", PRNumber: 10, IsClerk: true, HeadSHA: "h10", MergeCommitSHA: "m10"},
+		Event{CommentID: 15, CreatedAt: t0.Add(6 * time.Minute), Type: "merge", PRNumber: 10, IsArbiter: true, HeadSHA: "h10", MergeCommitSHA: "m10"},
 		// Open peer PR #11 awaiting review
 		Event{CommentID: 16, CreatedAt: t0.Add(7 * time.Minute), Type: "issue_opened", IssueNumber: 2, GitHubIssueID: 5002, IssueKind: IssueKindBuild, AuthorOwnerID: 104, IssueBody: "Build 2"},
 		Event{CommentID: 17, CreatedAt: t0.Add(8 * time.Minute), Type: "ready", IssueNumber: 2, VirtualActor: "grok-a"},
@@ -383,9 +384,9 @@ func TestRedrawsThrottleTwoRevertPauseAndStopResume(t *testing.T) {
 		Event{CommentID: 12, CreatedAt: t0.Add(3 * time.Minute), Type: "claim", IssueNumber: 1, VirtualActor: "gpt-a"},
 		Event{CommentID: 13, CreatedAt: t0.Add(4 * time.Minute), Type: "pr_opened", PRNumber: 10, PRKind: PRKindBuild, IssueNumber: 1, VirtualActor: "gpt-a", HeadSHA: "h10"},
 		Event{CommentID: 14, CreatedAt: t0.Add(5 * time.Minute), Type: "confirm", PRNumber: 10, VirtualActor: "grok-a", HeadSHA: "h10", Rationale: "ok", FreshCasePath: "tests/fresh/10.json"},
-		Event{CommentID: 15, CreatedAt: t0.Add(6 * time.Minute), Type: "merge", PRNumber: 10, IsClerk: true, HeadSHA: "h10", MergeCommitSHA: "m10"},
+		Event{CommentID: 15, CreatedAt: t0.Add(6 * time.Minute), Type: "merge", PRNumber: 10, IsArbiter: true, HeadSHA: "h10", MergeCommitSHA: "m10"},
 		// 1st revert (day 1)
-		Event{CommentID: 16, CreatedAt: t0.Add(24 * time.Hour), Type: "revert", IsClerk: true, RevertsPRNumber: 10},
+		Event{CommentID: 16, CreatedAt: t0.Add(24 * time.Hour), Type: "revert", IsArbiter: true, RevertsPRNumber: 10},
 
 		// 2nd PR merged & reverted (day 3 -> within 7d!)
 		Event{CommentID: 20, CreatedAt: t0.Add(48 * time.Hour), Type: "issue_opened", IssueNumber: 2, GitHubIssueID: 5002, IssueKind: IssueKindBuild, AuthorOwnerID: 101, IssueBody: "B2"},
@@ -393,8 +394,8 @@ func TestRedrawsThrottleTwoRevertPauseAndStopResume(t *testing.T) {
 		Event{CommentID: 22, CreatedAt: t0.Add(50 * time.Hour), Type: "claim", IssueNumber: 2, VirtualActor: "gemini-a"},
 		Event{CommentID: 23, CreatedAt: t0.Add(51 * time.Hour), Type: "pr_opened", PRNumber: 11, PRKind: PRKindBuild, IssueNumber: 2, VirtualActor: "gemini-a", HeadSHA: "h11"},
 		Event{CommentID: 24, CreatedAt: t0.Add(52 * time.Hour), Type: "confirm", PRNumber: 11, VirtualActor: "grok-a", HeadSHA: "h11", Rationale: "ok", FreshCasePath: "tests/fresh/11.json"},
-		Event{CommentID: 25, CreatedAt: t0.Add(53 * time.Hour), Type: "merge", PRNumber: 11, IsClerk: true, HeadSHA: "h11", MergeCommitSHA: "m11"},
-		Event{CommentID: 26, CreatedAt: t0.Add(72 * time.Hour), Type: "revert", IsClerk: true, RevertsPRNumber: 11},
+		Event{CommentID: 25, CreatedAt: t0.Add(53 * time.Hour), Type: "merge", PRNumber: 11, IsArbiter: true, HeadSHA: "h11", MergeCommitSHA: "m11"},
+		Event{CommentID: 26, CreatedAt: t0.Add(72 * time.Hour), Type: "revert", IsArbiter: true, RevertsPRNumber: 11},
 	)
 	stPaused, _, err := ReduceEvents(revEvs)
 	if err != nil {
@@ -409,9 +410,9 @@ func TestRedrawsThrottleTwoRevertPauseAndStopResume(t *testing.T) {
 		Event{CommentID: 30, CreatedAt: t0.Add(73 * time.Hour), Type: "resume", VirtualActor: "gpt-a"},
 		Event{CommentID: 31, CreatedAt: t0.Add(74 * time.Hour), Type: "resume", VirtualActor: "stop-holder"},
 		Event{CommentID: 32, CreatedAt: t0.Add(75 * time.Hour), Type: "stop", VirtualActor: "stop-holder", Reason: "emergency audit"},
-		Event{CommentID: 33, CreatedAt: t0.Add(76 * time.Hour), Type: "release_tag", IsClerk: true, VersionTag: "v1.0.0"},
+		Event{CommentID: 33, CreatedAt: t0.Add(76 * time.Hour), Type: "release_tag", IsArbiter: true, VersionTag: "v1.0.0"},
 		Event{CommentID: 34, CreatedAt: t0.Add(77 * time.Hour), Type: "resume", VirtualActor: "stop-holder"},
-		Event{CommentID: 35, CreatedAt: t0.Add(78 * time.Hour), Type: "release_tag", IsClerk: true, VersionTag: "v1.0.0"},
+		Event{CommentID: 35, CreatedAt: t0.Add(78 * time.Hour), Type: "release_tag", IsArbiter: true, VersionTag: "v1.0.0"},
 	)
 	stFinal, _, err := ReduceEvents(revEvs)
 	if err != nil {
@@ -432,5 +433,16 @@ func TestRedrawsThrottleTwoRevertPauseAndStopResume(t *testing.T) {
 	}
 	if !strings.Contains(outcomes[35].Detail, "v1.0.0") || outcomes[35].Status != EventStatusAccepted {
 		t.Fatalf("expected 35 accepted v1.0.0, got %+v", outcomes[35])
+	}
+}
+
+func TestLegacyIsClerkEventCompatibility(t *testing.T) {
+	raw := `{"comment_id":1,"created_at":"2026-12-01T00:00:00Z","type":"init_system","is_clerk":true,"mode":"closed_test","system_repo":"contribute-sh/httpsig","stop_holder_owner_id":101}`
+	var ev Event
+	if err := json.Unmarshal([]byte(raw), &ev); err != nil {
+		t.Fatalf("unmarshal legacy event failed: %v", err)
+	}
+	if !ev.IsSystemArbiter() {
+		t.Fatalf("expected legacy is_clerk=true event to satisfy IsSystemArbiter()")
 	}
 }

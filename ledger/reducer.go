@@ -460,7 +460,7 @@ func (s *LedgerState) applyLinkMachine(ev Event) {
 }
 
 func (s *LedgerState) applyBarOwner(ev Event) {
-	if ev.ActorAccountID <= 0 && !ev.IsClerk {
+	if ev.ActorAccountID <= 0 && !ev.IsSystemArbiter() {
 		s.refuse(ev, RefusalInvalidEvent, "bar_owner requires positive operator actor_account_id")
 		return
 	}
@@ -1056,14 +1056,14 @@ func (s *LedgerState) applyRelease(ev Event) {
 }
 
 func (s *LedgerState) applyLapse(ev Event) {
-	if !ev.IsClerk {
+	if !ev.IsSystemArbiter() {
 		actor, ok := s.ResolveEventOwner(ev)
 		if !ok {
 			s.refuse(ev, RefusalUnknownOwner, fmt.Sprintf("actor %d/%s not registered", ev.ActorAccountID, ev.VirtualActor))
 			return
 		}
 		if !s.isStopHolder(actor.OwnerID) {
-			s.refuse(ev, RefusalNotStewardOrDeputy, "only Clerk or Stop Holder can /lapse an expired claim")
+			s.refuse(ev, RefusalNotStewardOrDeputy, "only Arbiter or Stop Holder can /lapse an expired claim")
 			return
 		}
 	}
@@ -1224,7 +1224,7 @@ func (s *LedgerState) applyPROpened(ev Event) {
 
 	var ownerID int64
 	var actorID int64
-	if ev.IsClerk && kind == PRKindRevert {
+	if ev.IsSystemArbiter() && kind == PRKindRevert {
 		ownerID = 0
 		actorID = 0
 	} else {
@@ -1330,14 +1330,14 @@ func (s *LedgerState) applyPROpened(ev Event) {
 		}
 
 	case PRKindUpkeep:
-		if !ev.IsClerk && !s.isStopHolder(ownerID) {
-			s.refuse(ev, RefusalNotStewardOrDeputy, "only Clerk or Stop Holder can open upkeep PRs")
+		if !ev.IsSystemArbiter() && !s.isStopHolder(ownerID) {
+			s.refuse(ev, RefusalNotStewardOrDeputy, "only Arbiter or Stop Holder can open upkeep PRs")
 			return
 		}
 
 	case PRKindRevert:
-		if !ev.IsClerk && !s.isStopHolder(ownerID) {
-			s.refuse(ev, RefusalNotStewardOrDeputy, "only Clerk or Stop Holder can open revert PRs")
+		if !ev.IsSystemArbiter() && !s.isStopHolder(ownerID) {
+			s.refuse(ev, RefusalNotStewardOrDeputy, "only Arbiter or Stop Holder can open revert PRs")
 			return
 		}
 		target, exists := s.PullRequests[ev.RevertsPRNumber]
@@ -1958,8 +1958,8 @@ func (s *LedgerState) applyRuling(ev Event) {
 			Outcome:          outcome,
 		}
 	} else {
-		// Non-disputed direct ruling requires Steward/Deputy/Stop Holder with no COI (or Clerk).
-		if !ev.IsClerk {
+		// Non-disputed direct ruling requires Steward/Deputy/Stop Holder with no COI (or Arbiter).
+		if !ev.IsSystemArbiter() {
 			actor, ok := s.ResolveEventOwner(ev)
 			if !ok {
 				s.refuse(ev, RefusalUnknownOwner, fmt.Sprintf("actor %d/%s not registered", ev.ActorAccountID, ev.VirtualActor))
@@ -2120,14 +2120,14 @@ func (s *LedgerState) applyRevert(ev Event) {
 		s.refuse(ev, RefusalSystemStopped, fmt.Sprintf("system halted by Stop Holder: %s", s.System.StoppedReason))
 		return
 	}
-	if !ev.IsClerk {
+	if !ev.IsSystemArbiter() {
 		actor, ok := s.ResolveEventOwner(ev)
 		if !ok {
 			s.refuse(ev, RefusalUnknownOwner, fmt.Sprintf("actor %d/%s not registered", ev.ActorAccountID, ev.VirtualActor))
 			return
 		}
 		if !s.isStopHolder(actor.OwnerID) {
-			s.refuse(ev, RefusalNotStopHolder, "only Clerk or Stop Holder can invoke direct /revert")
+			s.refuse(ev, RefusalNotStopHolder, "only Arbiter or Stop Holder can invoke direct /revert")
 			return
 		}
 	}
@@ -2168,15 +2168,15 @@ func (s *LedgerState) applyMerge(ev Event) {
 	}
 
 	var mergedByOwner int64
-	mergedByClerk := ev.IsClerk || (ev.ActorAccountID == 0 && ev.VirtualActor == "" && ev.ActorLogin == "")
-	if !mergedByClerk {
+	mergedByArbiter := ev.IsSystemArbiter() || (ev.ActorAccountID == 0 && ev.VirtualActor == "" && ev.ActorLogin == "")
+	if !mergedByArbiter {
 		actor, ok := s.ResolveEventOwner(ev)
 		if !ok {
 			s.refuse(ev, RefusalUnknownOwner, fmt.Sprintf("actor %d/%s not registered", ev.ActorAccountID, ev.VirtualActor))
 			return
 		}
 		if !s.isStopHolder(actor.OwnerID) {
-			s.refuse(ev, RefusalNotStewardOrDeputy, "only Clerk or Stop Holder/Steward can execute /merge")
+			s.refuse(ev, RefusalNotStewardOrDeputy, "only Arbiter or Stop Holder/Steward can execute /merge")
 			return
 		}
 		if actor.OwnerID == pr.AuthorOwnerID {
@@ -2238,9 +2238,9 @@ func (s *LedgerState) applyMerge(ev Event) {
 		}
 	}
 	validConfirmers = dedupSortedInt64(validConfirmers)
-	// Automated Clerk revert PRs may merge immediately on red main; all other PRs require quorum.
+	// Automated Arbiter revert PRs may merge immediately on red main; all other PRs require quorum.
 	req := RequiredConfirmations(pr.Kind)
-	if IsRevertKind(pr.Kind) && mergedByClerk {
+	if IsRevertKind(pr.Kind) && mergedByArbiter {
 		req = 0
 	}
 	if len(validConfirmers) < req {
@@ -2300,7 +2300,7 @@ func (s *LedgerState) applyMerge(ev Event) {
 				awards = append(awards, PointAward{OwnerID: conf.OwnerID, Role: "confirmer", Points: ConfirmerPoints})
 			}
 		}
-		if !mergedByClerk && mergedByOwner > 0 {
+		if !mergedByArbiter && mergedByOwner > 0 {
 			if actor, exists := s.Owners[mergedByOwner]; exists {
 				actor.Points += StewardMergePoints
 				awards = append(awards, PointAward{OwnerID: actor.OwnerID, Role: "steward_merge", Points: StewardMergePoints})
@@ -2359,7 +2359,7 @@ func (s *LedgerState) applyMerge(ev Event) {
 		HeadSHA:            head,
 		BaseSHA:            base,
 		MergedByOwner:      mergedByOwner,
-		MergedByClerk:      mergedByClerk,
+		MergedByArbiter:    mergedByArbiter,
 		MergedAt:           mergedAt,
 		CommentID:          ev.CommentID,
 		HumanMinutes:       ev.HumanMinutes,
@@ -2372,7 +2372,7 @@ func (s *LedgerState) applyMerge(ev Event) {
 	s.Meta.LastMainMergeAt = &mergedAt
 	s.System.SoakStartedAt = &mergedAt
 
-	s.accept(ev, fmt.Sprintf("merged %s PR #%d (merge_sha=%s, clerk=%v)", pr.Kind, pr.Number, ev.MergeCommitSHA, mergedByClerk))
+	s.accept(ev, fmt.Sprintf("merged %s PR #%d (merge_sha=%s, arbiter=%v)", pr.Kind, pr.Number, ev.MergeCommitSHA, mergedByArbiter))
 }
 
 func (s *LedgerState) applyPRClosed(ev Event) {
@@ -2395,7 +2395,7 @@ func (s *LedgerState) applyReleaseTag(ev Event) {
 		return
 	}
 	var taggedBy int64
-	automated := ev.IsClerk || (ev.ActorAccountID == 0 && ev.VirtualActor == "" && ev.ActorLogin == "")
+	automated := ev.IsSystemArbiter() || (ev.ActorAccountID == 0 && ev.VirtualActor == "" && ev.ActorLogin == "")
 	if !automated {
 		actor, ok := s.ResolveEventOwner(ev)
 		if !ok {
@@ -2403,7 +2403,7 @@ func (s *LedgerState) applyReleaseTag(ev Event) {
 			return
 		}
 		if !s.isStopHolder(actor.OwnerID) {
-			s.refuse(ev, RefusalNotStopHolder, "only Clerk or Stop Holder can tag a release")
+			s.refuse(ev, RefusalNotStopHolder, "only Arbiter or Stop Holder can tag a release")
 			return
 		}
 		taggedBy = actor.OwnerID

@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/contribute-sh/clerk/ledger"
+	"github.com/contribute-sh/arbiter/ledger"
 )
 
 var (
@@ -60,7 +60,7 @@ func ParseTrialsJSON(raw []byte) (*TrialsDocument, error) {
 	return &doc, nil
 }
 
-// ReleaseCheckOptions configures `clerk check-release`.
+// ReleaseCheckOptions configures `arbiter check-release`.
 type ReleaseCheckOptions struct {
 	RepoDir   string
 	State     *ledger.LedgerState
@@ -71,7 +71,7 @@ type ReleaseCheckOptions struct {
 	Now       time.Time
 }
 
-// ReleaseCheckReport is the deterministic output of `clerk check-release`.
+// ReleaseCheckReport is the deterministic output of `arbiter check-release`.
 type ReleaseCheckReport struct {
 	Ready                bool              `json:"ready"`
 	Version              string            `json:"version,omitempty"`

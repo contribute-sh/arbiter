@@ -26,7 +26,7 @@ func runGit(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func TestEndToEndClerkAllSubcommandsWithBareRepo(t *testing.T) {
+func TestEndToEndArbiterAllSubcommandsWithBareRepo(t *testing.T) {
 	tmp := t.TempDir()
 	bareRepo := filepath.Join(tmp, "origin.git")
 	workRepo := filepath.Join(tmp, "work")
@@ -60,7 +60,7 @@ func TestEndToEndClerkAllSubcommandsWithBareRepo(t *testing.T) {
 	runGit(t, workRepo, "push", "origin", "pr-42")
 	headSHA := runGit(t, workRepo, "rev-parse", "HEAD")
 
-	// 1. clerk reduce
+	// 1. arbiter reduce
 	eventsPath := filepath.Join(tmp, "events.json")
 	outLedger := filepath.Join(tmp, "ledger.ndjson")
 	outState := filepath.Join(tmp, "state.json")
@@ -82,23 +82,23 @@ func TestEndToEndClerkAllSubcommandsWithBareRepo(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	rc := run([]string{"reduce", "--ledger", outLedger, "--events", eventsPath, "--out-ledger", outLedger, "--out-state", outState, "--redraw-hours", "6"}, strings.NewReader(""), &stdout, &stderr)
 	if rc != 0 {
-		t.Fatalf("clerk reduce failed rc=%d stderr=%s", rc, stderr.String())
+		t.Fatalf("arbiter reduce failed rc=%d stderr=%s", rc, stderr.String())
 	}
 
-	// 2. clerk draw
+	// 2. arbiter draw
 	drawPath := filepath.Join(tmp, "draw.json")
 	stdout.Reset()
 	stderr.Reset()
 	rc = run([]string{"draw", "--state", outState, "--pr", "42", "--seed", "abcdef01", "--count", "3", "--min-families", "2", "--out", drawPath}, strings.NewReader(""), &stdout, &stderr)
 	if rc != 0 {
-		t.Fatalf("clerk draw failed rc=%d stderr=%s", rc, stderr.String())
+		t.Fatalf("arbiter draw failed rc=%d stderr=%s", rc, stderr.String())
 	}
 	drawRaw, _ := os.ReadFile(drawPath)
 	if !strings.Contains(string(drawRaw), `"multi_family_satisfied": true`) {
 		t.Fatalf("expected multi_family_satisfied in draw.json:\n%s", string(drawRaw))
 	}
 
-	// 3. clerk bundle (against bare repo!)
+	// 3. arbiter bundle (against bare repo!)
 	gatePath := filepath.Join(tmp, "gate.json")
 	bundlePath := filepath.Join(tmp, "bundle.json")
 	_ = os.WriteFile(gatePath, []byte(`{"stage0":{"passed":true}}`), 0o644)
@@ -106,7 +106,7 @@ func TestEndToEndClerkAllSubcommandsWithBareRepo(t *testing.T) {
 	stderr.Reset()
 	rc = run([]string{"bundle", "--repo", bareRepo, "--base", baseSHA, "--head", headSHA, "--gate-json", gatePath, "--out", bundlePath}, strings.NewReader(""), &stdout, &stderr)
 	if rc != 0 {
-		t.Fatalf("clerk bundle failed rc=%d stderr=%s", rc, stderr.String())
+		t.Fatalf("arbiter bundle failed rc=%d stderr=%s", rc, stderr.String())
 	}
 	bundleRaw, _ := os.ReadFile(bundlePath)
 	if strings.Contains(string(bundleRaw), "SECRET_INJECTION_SHOULD_BE_STRIPPED") || strings.Contains(string(bundleRaw), "COMMIT_MSG_STRIP_CANARY") {
@@ -116,7 +116,7 @@ func TestEndToEndClerkAllSubcommandsWithBareRepo(t *testing.T) {
 		t.Fatalf("bundle missing strip_prose or Tests=2 anchor:\n%s", string(bundleRaw))
 	}
 
-	// 4. clerk evaluate-jury
+	// 4. arbiter evaluate-jury
 	ballotsPath := filepath.Join(tmp, "ballots.json")
 	verdictPath := filepath.Join(tmp, "verdict.json")
 	ballotsJSON := `[
@@ -129,10 +129,10 @@ func TestEndToEndClerkAllSubcommandsWithBareRepo(t *testing.T) {
 	stderr.Reset()
 	rc = run([]string{"evaluate-jury", "--ballots", ballotsPath, "--out", verdictPath}, strings.NewReader(""), &stdout, &stderr)
 	if rc != 0 {
-		t.Fatalf("clerk evaluate-jury failed rc=%d stderr=%s", rc, stderr.String())
+		t.Fatalf("arbiter evaluate-jury failed rc=%d stderr=%s", rc, stderr.String())
 	}
 
-	// 5. clerk can-merge (against bare repo!)
+	// 5. arbiter can-merge (against bare repo!)
 	checksPath := filepath.Join(tmp, "checks.json")
 	freshPath := filepath.Join(tmp, "fresh.json")
 	_ = os.WriteFile(checksPath, []byte(`{"passed":true,"summary":{"total":1,"passed":1,"failed":0,"errors":0,"skipped":0},"cases":{"C01/smoke":"pass"}}`), 0o644)
@@ -141,19 +141,19 @@ func TestEndToEndClerkAllSubcommandsWithBareRepo(t *testing.T) {
 	stderr.Reset()
 	rc = run([]string{"can-merge", "--state", outState, "--repo", bareRepo, "--pr", "42", "--head", headSHA, "--base", baseSHA, "--checks", checksPath, "--fresh-results", freshPath}, strings.NewReader(""), &stdout, &stderr)
 	if rc != 0 {
-		t.Fatalf("clerk can-merge failed rc=%d out=%s err=%s", rc, stdout.String(), stderr.String())
+		t.Fatalf("arbiter can-merge failed rc=%d out=%s err=%s", rc, stdout.String(), stderr.String())
 	}
 	var cm map[string]any
-	if err := json.Unmarshal(stdout.Bytes(), &cm); err != nil || cm["ready"] != true || cm["status_context"] != "clerk/ready" {
+	if err := json.Unmarshal(stdout.Bytes(), &cm); err != nil || cm["ready"] != true || cm["status_context"] != "arbiter/ready" {
 		t.Fatalf("unexpected can-merge output: %s", stdout.String())
 	}
 
-	// 6. Merge event + clerk check-release
+	// 6. Merge event + arbiter check-release
 	mergeEvPath := filepath.Join(tmp, "merge_event.json")
-	_ = os.WriteFile(mergeEvPath, []byte(`[{"comment_id":20,"created_at":"2026-12-01T02:00:00Z","type":"merge","pr_number":42,"is_clerk":true,"head_sha":"`+headSHA+`","merge_commit_sha":"`+headSHA+`"}]`), 0o644)
+	_ = os.WriteFile(mergeEvPath, []byte(`[{"comment_id":20,"created_at":"2026-12-01T02:00:00Z","type":"merge","pr_number":42,"is_arbiter":true,"head_sha":"`+headSHA+`","merge_commit_sha":"`+headSHA+`"}]`), 0o644)
 	rc = run([]string{"reduce", "--ledger", outLedger, "--events", mergeEvPath, "--out-ledger", outLedger, "--out-state", outState}, strings.NewReader(""), &stdout, &stderr)
 	if rc != 0 {
-		t.Fatalf("clerk reduce merge failed: %s", stderr.String())
+		t.Fatalf("arbiter reduce merge failed: %s", stderr.String())
 	}
 	trialsPath := filepath.Join(tmp, "trials.json")
 	_ = os.WriteFile(trialsPath, []byte(`{"trials":[{"trial_id":"t1","runner":"u1","passed":true,"unaided":true},{"trial_id":"t2","runner":"u2","passed":true,"unaided":true}],"cases":{"C01/smoke":"pass"}}`), 0o644)
@@ -161,15 +161,15 @@ func TestEndToEndClerkAllSubcommandsWithBareRepo(t *testing.T) {
 	stderr.Reset()
 	rc = run([]string{"check-release", "--repo", workRepo, "--state", outState, "--trials", trialsPath, "--soak-hours", "72", "--now", "2026-12-05T03:00:00Z"}, strings.NewReader(""), &stdout, &stderr)
 	if rc != 0 {
-		t.Fatalf("clerk check-release failed rc=%d out=%s err=%s", rc, stdout.String(), stderr.String())
+		t.Fatalf("arbiter check-release failed rc=%d out=%s err=%s", rc, stdout.String(), stderr.String())
 	}
 
-	// 7. clerk check-stubs & clerk format-failures
+	// 7. arbiter check-stubs & arbiter format-failures
 	stdout.Reset()
 	stderr.Reset()
 	rc = run([]string{"check-stubs", "--dir", workRepo}, strings.NewReader(""), &stdout, &stderr)
 	if rc != 0 {
-		t.Fatalf("clerk check-stubs failed rc=%d out=%s err=%s", rc, stdout.String(), stderr.String())
+		t.Fatalf("arbiter check-stubs failed rc=%d out=%s err=%s", rc, stdout.String(), stderr.String())
 	}
 
 	logPath := filepath.Join(tmp, "test.log")
@@ -178,6 +178,6 @@ func TestEndToEndClerkAllSubcommandsWithBareRepo(t *testing.T) {
 	stderr.Reset()
 	rc = run([]string{"format-failures", "--input", logPath}, strings.NewReader(""), &stdout, &stderr)
 	if rc != 0 || !strings.Contains(stdout.String(), "got 1 != want 2") {
-		t.Fatalf("clerk format-failures failed rc=%d out=%s err=%s", rc, stdout.String(), stderr.String())
+		t.Fatalf("arbiter format-failures failed rc=%d out=%s err=%s", rc, stdout.String(), stderr.String())
 	}
 }

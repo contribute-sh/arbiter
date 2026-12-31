@@ -302,7 +302,7 @@ func CheckStubSmokeTestsDir(rootDir string, opts StubCheckOptions) (StubCheckRep
 			relDir, relErr := filepath.Rel(rootDir, p)
 			if relErr == nil {
 				sl := filepath.ToSlash(relDir)
-				if sl == "tools/ledger-cli" || sl == "clerk" {
+				if sl == "tools/ledger-cli" || sl == "arbiter" || sl == "clerk" {
 					return filepath.SkipDir
 				}
 			}

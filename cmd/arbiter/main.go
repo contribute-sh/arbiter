@@ -12,11 +12,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/contribute-sh/clerk/checks"
-	"github.com/contribute-sh/clerk/gitproof"
-	"github.com/contribute-sh/clerk/jury"
-	"github.com/contribute-sh/clerk/ledger"
-	"github.com/contribute-sh/clerk/logformat"
+	"github.com/contribute-sh/arbiter/checks"
+	"github.com/contribute-sh/arbiter/gitproof"
+	"github.com/contribute-sh/arbiter/jury"
+	"github.com/contribute-sh/arbiter/ledger"
+	"github.com/contribute-sh/arbiter/logformat"
 )
 
 const cliVersion = "2.0.0-simplified"
@@ -55,7 +55,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "hash-issue":
 		return runHashIssue(args[1:], stdin, stdout, stderr)
 	case "version", "--version":
-		fmt.Fprintf(stdout, "clerk %s (schema %s)\n", cliVersion, ledger.SchemaVersion)
+		fmt.Fprintf(stdout, "arbiter %s (schema %s)\n", cliVersion, ledger.SchemaVersion)
 		return 0
 	case "-h", "--help", "help":
 		printUsage(stdout)
@@ -68,14 +68,14 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprintln(w, `Usage: clerk <command> [flags]
+	fmt.Fprintln(w, `Usage: arbiter <command> [flags]
 
 Core 6-Primitive Commands:
   reduce               Deterministically reduce ledger.ndjson + events.json -> out.ndjson + state.json
   draw                 Deterministic SHA-256 multi-family reviewer draw (G2 & G5 exclusions)
   bundle               Build mandatory prose-stripped review bundle (strip_prose=true, G1 + Tests=2 anchor)
   evaluate-jury        Evaluate Median-of-3 multi-family ballots + fresh-case verification
-  can-merge            Emit clerk/ready decision (checks, revert delta, git merge-tree, objections, fresh cases)
+  can-merge            Emit arbiter/ready decision (checks, revert delta, git merge-tree, objections, fresh cases)
   check-release        Automated release gate (manifest.d 100%, VERSION vs --version, README, >=2 trials, soak)
 
 Static & Diagnostic Gates:
@@ -281,7 +281,7 @@ func runReduce(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 func runDraw(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("draw", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	statePath := fs.String("state", "", "path to state.json from clerk reduce")
+	statePath := fs.String("state", "", "path to state.json from arbiter reduce")
 	prNum := fs.Int("pr", 0, "PR number to draw reviewers for")
 	seed := fs.String("seed", "", "deterministic hex seed")
 	count := fs.Int("count", 3, "number of reviewers to draw")
@@ -444,7 +444,7 @@ func runCanMerge(args []string, stdout, stderr io.Writer) int {
 	mainRef := fs.String("main-ref", "", "optional main ref (e.g. refs/heads/main)")
 	checksPath := fs.String("checks", "", "path to checks JSON report/baselines")
 	freshPath := fs.String("fresh-results", "", "path to fresh-case execution results JSON")
-	allowAutoRevert := fs.Bool("allow-auto-revert", false, "allow automated Clerk revert PR with 0 confirmations")
+	allowAutoRevert := fs.Bool("allow-auto-revert", false, "allow automated Arbiter revert PR with 0 confirmations")
 	outPath := fs.String("out", "", "optional path to write JSON decision (always emits JSON to stdout)")
 	if err := fs.Parse(args); err != nil {
 		return 2

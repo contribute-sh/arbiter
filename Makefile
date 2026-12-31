@@ -1,10 +1,10 @@
 .PHONY: build test vet clean
 
-BIN := bin/clerk
+BIN := bin/arbiter
 
 build:
 	@mkdir -p bin
-	GOPROXY=off CGO_ENABLED=0 go build -trimpath -o $(BIN) ./cmd/clerk
+	GOPROXY=off CGO_ENABLED=0 go build -trimpath -o $(BIN) ./cmd/arbiter
 
 test:
 	GOPROXY=off go vet ./...

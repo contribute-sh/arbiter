@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/contribute-sh/clerk/ledger"
+	"github.com/contribute-sh/arbiter/ledger"
 )
 
 func f64p(v float64) *float64 { return &v }

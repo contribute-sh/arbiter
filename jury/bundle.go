@@ -11,7 +11,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/contribute-sh/clerk/gitproof"
+	"github.com/contribute-sh/arbiter/gitproof"
 )
 
 // BundleOptions configures G1 mandatory prose-stripped review bundle generation.

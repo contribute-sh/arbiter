@@ -7,11 +7,11 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/contribute-sh/clerk/gitproof"
-	"github.com/contribute-sh/clerk/ledger"
+	"github.com/contribute-sh/arbiter/gitproof"
+	"github.com/contribute-sh/arbiter/ledger"
 )
 
-const StatusContextClerkReady = "clerk/ready"
+const StatusContextArbiterReady = "arbiter/ready"
 
 // GitHubCheckRun represents one entry in a GitHub REST `/commits/{sha}/check-runs` payload.
 type GitHubCheckRun struct {
@@ -21,7 +21,7 @@ type GitHubCheckRun struct {
 	HeadSHA    string `json:"head_sha,omitempty"`
 }
 
-// ChecksPayload is the flexible input accepted by `clerk can-merge --checks <checks.json>`.
+// ChecksPayload is the flexible input accepted by `arbiter can-merge --checks <checks.json>`.
 // Supports:
 //   - GitHub check-runs (`head_sha`, `check_runs`, optional `required_checks`)
 //   - EvaluationReport (`all_passed`, `skipped_count`, `checks`)
@@ -60,7 +60,7 @@ type ChecksPayload struct {
 	TargetPRAddedCases     []string              `json:"target_pr_added_cases,omitempty"`
 }
 
-// FreshResultsPayload is the flexible input accepted by `clerk can-merge --fresh-results <fresh.json>`.
+// FreshResultsPayload is the flexible input accepted by `arbiter can-merge --fresh-results <fresh.json>`.
 type FreshResultsPayload struct {
 	Passed  *bool             `json:"passed,omitempty"`
 	Cases   map[string]string `json:"cases,omitempty"`
@@ -75,7 +75,7 @@ type FreshResultsPayload struct {
 	} `json:"summary,omitempty"`
 }
 
-// CanMergeOptions bundles all trusted inputs for `clerk can-merge`.
+// CanMergeOptions bundles all trusted inputs for `arbiter can-merge`.
 type CanMergeOptions struct {
 	State           *ledger.LedgerState
 	RepoDir         string
@@ -88,7 +88,7 @@ type CanMergeOptions struct {
 	AllowAutoRevert bool
 }
 
-// CanMergeReport is the deterministic output of `clerk can-merge`.
+// CanMergeReport is the deterministic output of `arbiter can-merge`.
 type CanMergeReport struct {
 	Ready                 bool                  `json:"ready"`
 	StatusContext         string                `json:"status_context"`
@@ -106,7 +106,7 @@ type CanMergeReport struct {
 	Reasons               []string              `json:"reasons"`
 }
 
-// EvaluateCanMerge evaluates ALL merge preconditions for `clerk/ready`:
+// EvaluateCanMerge evaluates ALL merge preconditions for `arbiter/ready`:
 //   - System not stopped, and merges not paused (except revert PRs)
 //   - PR exists and is open; issue body hash intact
 //   - Zero open, disputed, or unfixed upheld objections
@@ -116,7 +116,7 @@ type CanMergeReport struct {
 func EvaluateCanMerge(ctx context.Context, opts CanMergeOptions) CanMergeReport {
 	rep := CanMergeReport{
 		Ready:         true,
-		StatusContext: StatusContextClerkReady,
+		StatusContext: StatusContextArbiterReady,
 		PRNumber:      opts.PRNumber,
 		HeadSHA:       opts.HeadSHA,
 		BaseSHA:       opts.BaseSHA,
@@ -265,7 +265,7 @@ func EvaluateCanMerge(ctx context.Context, opts CanMergeOptions) CanMergeReport 
 		}
 	}
 
-	// If RepoDir is supplied and no confirmation already ran merge-tree (e.g. Clerk auto-revert with reqConfs=0),
+	// If RepoDir is supplied and no confirmation already ran merge-tree (e.g. Arbiter auto-revert with reqConfs=0),
 	// still verify base & head merge cleanly via `git merge-tree --write-tree`.
 	if opts.RepoDir != "" && headSHA != "" && baseSHA != "" && rep.CleanUpdateProof == nil {
 		treeOID, rejectReason, detail, err := gitproof.VerifyCleanMergeable(ctx, opts.RepoDir, baseSHA, headSHA)

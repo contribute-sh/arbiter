@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/contribute-sh/clerk/ledger"
+	"github.com/contribute-sh/arbiter/ledger"
 )
 
 func gitExec(t *testing.T, dir string, args ...string) string {
@@ -49,7 +49,7 @@ func TestExactRevertDeltaProtectsLaterPRB(t *testing.T) {
 	st.PullRequests[prNum] = &ledger.PullRequest{
 		Number:        prNum,
 		Kind:          ledger.PRKindRevert,
-		AuthorOwnerID: 0, // Automated Clerk revert
+		AuthorOwnerID: 0, // Automated Arbiter revert
 		HeadSHA:       "rev1",
 		BaseSHA:       "mB",
 		State:         ledger.PRStateOpen,
@@ -68,7 +68,7 @@ func TestExactRevertDeltaProtectsLaterPRB(t *testing.T) {
 	repOK := EvaluateCanMerge(context.Background(), CanMergeOptions{
 		State: st, PRNumber: prNum, HeadSHA: "rev1", BaseSHA: "mB", ChecksData: okChecks, AllowAutoRevert: true,
 	})
-	if !repOK.Ready || repOK.StatusContext != "clerk/ready" {
+	if !repOK.Ready || repOK.StatusContext != "arbiter/ready" {
 		t.Fatalf("expected revert preserving PR #B's C03 to be ready, got %+v", repOK)
 	}
 
@@ -338,7 +338,7 @@ func TestCanMergeFailClosedChecksAndFreshResults(t *testing.T) {
 	repGHPass := EvaluateCanMerge(ctx, CanMergeOptions{
 		State: st, PRNumber: 77, HeadSHA: "abc123", BaseSHA: "base00", ChecksData: ghPassChecks, FreshData: passFresh,
 	})
-	if !repGHPass.Ready || repGHPass.StatusContext != "clerk/ready" {
+	if !repGHPass.Ready || repGHPass.StatusContext != "arbiter/ready" {
 		t.Fatalf("expected all-passing GitHub check_runs ready=true, got %+v", repGHPass)
 	}
 

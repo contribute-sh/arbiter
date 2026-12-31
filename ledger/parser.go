@@ -34,7 +34,7 @@ func ParseCommentCommand(body string) (*ParsedCommand, bool) {
 	}
 	lines := strings.Split(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n")
 	first := strings.TrimSpace(lines[0])
-	if strings.HasPrefix(first, "[ledger]") || strings.HasPrefix(first, "[clerk]") {
+	if strings.HasPrefix(first, "[ledger]") || strings.HasPrefix(first, "[arbiter]") || strings.HasPrefix(first, "[clerk]") {
 		return nil, false
 	}
 
@@ -111,7 +111,7 @@ func ParseCommentCommand(body string) (*ParsedCommand, bool) {
 }
 
 // ExpandCommentEvent normalizes raw comment events (or events carrying CommentBody / VirtualActor)
-// into canonical typed Clerk commands.
+// into canonical typed Arbiter commands.
 func ExpandCommentEvent(ev Event) Event {
 	if ev.CommentBody == "" {
 		ev.Type = canonicalCommandType(ev.Type)
