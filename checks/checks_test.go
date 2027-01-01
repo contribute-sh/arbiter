@@ -468,4 +468,40 @@ func TestSecurityPhase0CanMergeAssignedPanelAndMultiFamily(t *testing.T) {
 	if !repMultiFam.Ready {
 		t.Fatalf("expected multi-family shape confirmations ready=true, got %+v", repMultiFam)
 	}
+
+	// 4. When the only second-family owner (104/grok) is locked out at LastReconciledAt,
+	// a legitimately drawn single-family panel (102 + 103) must NOT fail INSUFFICIENT_JURY_FAMILIES.
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	lockUntil := now.Add(24 * time.Hour)
+	st.Meta.LastReconciledAt = now
+	st.Owners[104].LockedUntil = &lockUntil
+	st.PullRequests[82] = &ledger.PullRequest{
+		Number: 82, Kind: ledger.PRKindShape, AuthorOwnerID: 101, HeadSHA: "h1", BaseSHA: "b0", State: ledger.PRStateOpen,
+		ReviewAssignments: []ledger.ReviewAssignment{
+			{OwnerID: 102, ModelFamily: "gpt"},
+			{OwnerID: 103, ModelFamily: "gpt"},
+		},
+		Confirmations: []ledger.Confirmation{
+			{OwnerID: 102, ModelFamily: "gpt", ConfirmedHeadSHA: "h1", CommentID: 1, Rationale: "ok 1", FreshCasePath: "tests/fresh/f1.json"},
+			{OwnerID: 103, ModelFamily: "gpt", ConfirmedHeadSHA: "h1", CommentID: 2, Rationale: "ok 2", FreshCasePath: "tests/fresh/f2.json"},
+		},
+	}
+	repLockedOutSecond := EvaluateCanMerge(ctx, CanMergeOptions{
+		State: st, PRNumber: 82, HeadSHA: "h1", BaseSHA: "b0", ChecksData: ghPassChecks, FreshData: passFresh2,
+	})
+	if !repLockedOutSecond.Ready {
+		t.Fatalf("expected single-family panel allowed when only other family is locked out, got %+v", repLockedOutSecond)
+	}
+
+	// 5. Same when owner 104 is NOT locked out, but was redrawn for silence on this PR.
+	st.Owners[104].LockedUntil = nil
+	st.PullRequests[82].ReviewAssignments = append(st.PullRequests[82].ReviewAssignments, ledger.ReviewAssignment{
+		OwnerID: 104, ModelFamily: "grok", Redrawn: true,
+	})
+	repRedrawnSecond := EvaluateCanMerge(ctx, CanMergeOptions{
+		State: st, PRNumber: 82, HeadSHA: "h1", BaseSHA: "b0", ChecksData: ghPassChecks, FreshData: passFresh2,
+	})
+	if !repRedrawnSecond.Ready {
+		t.Fatalf("expected single-family panel allowed when only other family was redrawn for silence, got %+v", repRedrawnSecond)
+	}
 }

@@ -284,7 +284,8 @@ func EvaluateCanMerge(ctx context.Context, opts CanMergeOptions) CanMergeReport 
 			fail(ledger.RefusalInsufficientConfirmations, fmt.Sprintf("PR #%d (%s) requires %d valid confirmation(s) covering %s, got %d", pr.Number, pr.Kind, reqConfs, headSHA, rep.ValidConfirmations))
 		}
 	} else if reqConfs >= 2 && allConfsHaveFamily && len(validConfFamilies) < 2 {
-		// Enforce G2 multi-family diversity when >=2 distinct families exist in the eligible owner pool.
+		// Enforce G2 multi-family diversity when >=2 distinct families exist in the eligible owner pool,
+		// matching jury.DrawReviewers exclusions (barred, uncalibrated, builder, issue author, locked-out, redrawn-silent).
 		availFams := make(map[string]bool)
 		var issueAuthorID int64
 		if pr.IssueNumber != nil {
@@ -292,8 +293,18 @@ func EvaluateCanMerge(ctx context.Context, opts CanMergeOptions) CanMergeReport 
 				issueAuthorID = iss.AuthorOwnerID
 			}
 		}
+		evalNow := opts.State.Meta.LastReconciledAt.UTC()
+		redrawnSilent := make(map[int64]bool)
+		for _, a := range pr.ReviewAssignments {
+			if a.Redrawn {
+				redrawnSilent[a.OwnerID] = true
+			}
+		}
 		for _, o := range opts.State.Owners {
 			if o == nil || o.Barred || !o.Calibrated || o.OwnerID == pr.AuthorOwnerID || (issueAuthorID > 0 && o.OwnerID == issueAuthorID) {
+				continue
+			}
+			if (!evalNow.IsZero() && o.IsLockedOutAt(evalNow)) || redrawnSilent[o.OwnerID] {
 				continue
 			}
 			if f := strings.ToLower(strings.TrimSpace(o.ModelFamily)); f != "" {
