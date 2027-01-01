@@ -62,13 +62,15 @@ func ParseTrialsJSON(raw []byte) (*TrialsDocument, error) {
 
 // ReleaseCheckOptions configures `arbiter check-release`.
 type ReleaseCheckOptions struct {
-	RepoDir   string
-	State     *ledger.LedgerState
-	Trials    *TrialsDocument
-	Cases     map[string]string // Optional override map case_id -> "pass"|"fail" (e.g. from run_sealed_cases.py)
-	BinaryCmd []string          // Optional explicit binary invocation (defaults to harness/config.json or bin/*)
-	SoakHours float64           // Default 72
-	Now       time.Time
+	RepoDir             string
+	State               *ledger.LedgerState
+	Trials              *TrialsDocument
+	Cases               map[string]string // Optional override map case_id -> "pass"|"fail" (e.g. from run_sealed_cases.py)
+	BinaryCmd           []string          // Optional explicit binary invocation (defaults to harness/config.json or bin/*)
+	BinaryVersionOutput string            // Pre-captured `--version` stdout from sandboxed check-runner@sha256 (avoids host execution!)
+	DisableHostExec     bool              // Fail closed instead of executing repository binaries on the host
+	SoakHours           float64           // Default 72
+	Now                 time.Time
 }
 
 // ReleaseCheckReport is the deterministic output of `arbiter check-release`.
@@ -223,20 +225,32 @@ func CheckRelease(ctx context.Context, opts ReleaseCheckOptions) ReleaseCheckRep
 			fail("PLACEHOLDER_VERSION", "VERSION cannot be placeholder 0.0.0")
 		} else {
 			rep.ProposedTag = "v" + cleanVer
-			binCmd, cmdErr := resolveReleaseBinaryCmd(opts.RepoDir, opts.BinaryCmd)
-			if cmdErr != nil {
-				fail("MISSING_BINARY", fmt.Sprintf("failed to resolve release binary: %v", cmdErr))
+			if strings.TrimSpace(opts.BinaryVersionOutput) != "" {
+				rep.BinaryVersionOutput = strings.TrimSpace(opts.BinaryVersionOutput)
+				if zeroVersionRe.MatchString(rep.BinaryVersionOutput) {
+					fail("PLACEHOLDER_BINARY_VERSION", fmt.Sprintf("binary --version emitted placeholder 0.0.0 (%q)", rep.BinaryVersionOutput))
+				}
+				if !strings.Contains(rep.BinaryVersionOutput, cleanVer) {
+					fail("VERSION_MISMATCH", fmt.Sprintf("binary --version output %q does not match VERSION %q", rep.BinaryVersionOutput, cleanVer))
+				}
+			} else if opts.DisableHostExec || hasPrivilegedTokenEnv() {
+				fail("HOST_EXEC_FORBIDDEN", "refusing to execute repository binary on host (--no-host-exec or privileged token in env); capture `--version` inside check-runner@sha256 and pass --binary-version-output")
 			} else {
-				out, runErr := execBinaryVersion(ctx, opts.RepoDir, binCmd)
-				rep.BinaryVersionOutput = strings.TrimSpace(out)
-				if runErr != nil {
-					fail("BINARY_VERSION_EXEC_FAILED", fmt.Sprintf("binary --version failed: %v", runErr))
+				binCmd, cmdErr := resolveReleaseBinaryCmd(opts.RepoDir, opts.BinaryCmd)
+				if cmdErr != nil {
+					fail("MISSING_BINARY", fmt.Sprintf("failed to resolve release binary: %v", cmdErr))
 				} else {
-					if zeroVersionRe.MatchString(rep.BinaryVersionOutput) {
-						fail("PLACEHOLDER_BINARY_VERSION", fmt.Sprintf("binary --version emitted placeholder 0.0.0 (%q)", rep.BinaryVersionOutput))
-					}
-					if !strings.Contains(rep.BinaryVersionOutput, cleanVer) {
-						fail("VERSION_MISMATCH", fmt.Sprintf("binary --version output %q does not match VERSION %q", rep.BinaryVersionOutput, cleanVer))
+					out, runErr := execBinaryVersion(ctx, opts.RepoDir, binCmd)
+					rep.BinaryVersionOutput = strings.TrimSpace(out)
+					if runErr != nil {
+						fail("BINARY_VERSION_EXEC_FAILED", fmt.Sprintf("binary --version failed: %v", runErr))
+					} else {
+						if zeroVersionRe.MatchString(rep.BinaryVersionOutput) {
+							fail("PLACEHOLDER_BINARY_VERSION", fmt.Sprintf("binary --version emitted placeholder 0.0.0 (%q)", rep.BinaryVersionOutput))
+						}
+						if !strings.Contains(rep.BinaryVersionOutput, cleanVer) {
+							fail("VERSION_MISMATCH", fmt.Sprintf("binary --version output %q does not match VERSION %q", rep.BinaryVersionOutput, cleanVer))
+						}
 					}
 				}
 			}
@@ -363,12 +377,37 @@ func resolveReleaseBinaryCmd(repoDir string, explicit []string) ([]string, error
 	return nil, fmt.Errorf("no --binary specified, no harness/config.json command, and no executable in bin/")
 }
 
+var privilegedEnvKeys = []string{
+	"ARBITER_TOKEN",
+	"CLERK_TOKEN",
+	"ARBITER_APP_PRIVATE_KEY",
+	"CLERK_APP_PRIVATE_KEY",
+	"GITHUB_TOKEN",
+	"GH_TOKEN",
+}
+
+func hasPrivilegedTokenEnv() bool {
+	for _, key := range privilegedEnvKeys {
+		if strings.TrimSpace(os.Getenv(key)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func execBinaryVersion(ctx context.Context, repoDir string, binCmd []string) (string, error) {
 	runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	args := append(append([]string(nil), binCmd[1:]...), "--version")
 	cmd := exec.CommandContext(runCtx, binCmd[0], args...)
 	cmd.Dir = repoDir
+	// Never inherit host tokens or secrets into a repository binary execution.
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + os.TempDir(),
+		"TZ=UTC",
+		"LC_ALL=C",
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

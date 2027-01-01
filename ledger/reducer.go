@@ -253,6 +253,7 @@ func (s *LedgerState) applyInitSystem(ev Event) {
 	s.Meta.SystemRepo = ev.SystemRepo
 	s.Meta.GitHubRepoID = ev.GitHubRepoID
 	s.Meta.Mode = mode
+	s.Meta.ClosedTestMachineAccountID = ev.ClosedTestMachineAccountID
 	s.Meta.StopHolderOwnerID = ev.StopHolderOwnerID
 	if s.Meta.StopHolderOwnerID == 0 {
 		s.Meta.StopHolderOwnerID = ev.StewardOwnerID
@@ -460,9 +461,20 @@ func (s *LedgerState) applyLinkMachine(ev Event) {
 }
 
 func (s *LedgerState) applyBarOwner(ev Event) {
-	if ev.ActorAccountID <= 0 && !ev.IsSystemArbiter() {
-		s.refuse(ev, RefusalInvalidEvent, "bar_owner requires positive operator actor_account_id")
-		return
+	if !ev.IsSystemArbiter() {
+		if ev.VirtualActor != "" && ev.ActorAccountID > 0 {
+			s.refuse(ev, RefusalNotStopHolder, "bar_owner cannot be invoked via [virtual_actor] prefix")
+			return
+		}
+		actor, ok := s.ResolveEventOwner(ev)
+		if !ok {
+			s.refuse(ev, RefusalInvalidEvent, "bar_owner requires registered Stop Holder or Arbiter actor")
+			return
+		}
+		if !s.isStopHolder(actor.OwnerID) {
+			s.refuse(ev, RefusalNotStopHolder, "only Arbiter or Stop Holder/Steward can bar or unbar owners")
+			return
+		}
 	}
 	if strings.TrimSpace(ev.Reason) == "" {
 		s.refuse(ev, RefusalInvalidEvent, "bar_owner requires a public reason")
@@ -1395,29 +1407,36 @@ func (s *LedgerState) applyAssignReviewers(ev Event) {
 	s.accept(ev, fmt.Sprintf("assigned %d reviewer(s) to PR #%d", added, pr.Number))
 }
 
+func normalizeRepoRelPath(p string) string {
+	norm := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"), "./")
+	if norm == "" {
+		return ""
+	}
+	return path.Clean(norm)
+}
+
 func isRegressionTestFile(p string) bool {
-	norm := strings.TrimPrefix(strings.ReplaceAll(p, "\\", "/"), "./")
-	base := path.Base(norm)
+	norm := normalizeRepoRelPath(p)
 	return strings.HasPrefix(norm, "tests/fresh/") ||
 		strings.HasPrefix(norm, "tests/cases/") ||
-		strings.HasPrefix(norm, "cases/") ||
-		strings.HasSuffix(base, "_test.go") ||
-		strings.HasSuffix(base, "_test.rs") ||
-		strings.HasSuffix(base, "_test.py") ||
-		(strings.HasPrefix(base, "test_") && strings.HasSuffix(base, ".py"))
+		strings.HasPrefix(norm, "cases/")
 }
 
 func recordRegressionFiles(pr *PullRequest, headSHA string, ev Event) {
 	var found []string
 	if ev.RegressionCasePath != "" {
-		found = append(found, ev.RegressionCasePath)
+		if norm := normalizeRepoRelPath(ev.RegressionCasePath); norm != "" {
+			found = append(found, norm)
+		}
 	}
 	if ev.FreshCasePath != "" {
-		found = append(found, ev.FreshCasePath)
+		if norm := normalizeRepoRelPath(ev.FreshCasePath); norm != "" {
+			found = append(found, norm)
+		}
 	}
 	for _, f := range ev.ChangedFiles {
 		if isRegressionTestFile(f) {
-			found = append(found, f)
+			found = append(found, normalizeRepoRelPath(f))
 		}
 	}
 	if ev.RegressionCaseCommitted && len(found) == 0 {
@@ -1435,24 +1454,49 @@ func recordRegressionFiles(pr *PullRequest, headSHA string, ev Event) {
 		}
 		sort.Strings(pr.RegressionCasesCommitted)
 	}
+	if ev.ObjectionFreshCasesVerified && headSHA != "" {
+		pr.ObjectionFreshVerifiedHeadSHA = headSHA
+	}
 }
 
 // resolveBuilderFixedObjections resolves non-disputed open objections cleanly as `resolved_by_builder` (#9)
-// when the builder pushes a newer head_sha != objected_head with checks green + regression case committed.
+// ONLY when the builder pushes a newer head_sha != objected_head with checks green AND:
+//   - the objection carried a concrete fresh case (FreshCasePath or FreshCase);
+//   - if FreshCasePath was cited, that exact normalized path is committed on head_sha (or sealed-verified);
+//   - if inline FreshCase was supplied without a path, sealed-runner verification passed on head_sha
+//     AND a dedicated tests/fresh/ regression file was committed.
+// Non-test objections (no fresh case) require objector re-confirmation or /dispute jury ruling.
 func resolveBuilderFixedObjections(pr *PullRequest, ts time.Time) int {
 	if !pr.ChecksGreen || pr.ChecksHeadSHA != pr.HeadSHA || !pr.HasRegressionCaseForHead(pr.HeadSHA) {
 		return 0
 	}
 	resolved := 0
 	t := ts.UTC()
+	sealedVerified := pr.ObjectionFreshVerifiedHeadSHA == pr.HeadSHA
 	for i := range pr.Objections {
 		obj := &pr.Objections[i]
-		if obj.Status == ObjectionStatusOpen && !obj.Disputed && pr.HeadSHA != obj.HeadSHA {
-			obj.Status = ObjectionStatusResolvedByBuilder
-			obj.ResolvedHeadSHA = pr.HeadSHA
-			obj.ResolvedAt = &t
-			resolved++
+		if obj.Status != ObjectionStatusOpen || obj.Disputed || pr.HeadSHA == obj.HeadSHA {
+			continue
 		}
+		wantPath := normalizeRepoRelPath(obj.FreshCasePath)
+		hasInline := obj.FreshCase != nil
+		if wantPath == "" && !hasInline {
+			// Architectural/non-test objections cannot be auto-dismissed by a push alone.
+			continue
+		}
+		if wantPath != "" {
+			if !slices.Contains(pr.RegressionCasesCommitted, wantPath) && !sealedVerified {
+				continue
+			}
+		} else if hasInline {
+			if !sealedVerified {
+				continue
+			}
+		}
+		obj.Status = ObjectionStatusResolvedByBuilder
+		obj.ResolvedHeadSHA = pr.HeadSHA
+		obj.ResolvedAt = &t
+		resolved++
 	}
 	return resolved
 }
@@ -1486,6 +1530,9 @@ func (s *LedgerState) applyPRSynchronize(ev Event) {
 			pr.ChecksHeadSHA = ev.HeadSHA
 		} else {
 			pr.ChecksHeadSHA = ""
+		}
+		if !ev.ObjectionFreshCasesVerified {
+			pr.ObjectionFreshVerifiedHeadSHA = ""
 		}
 	} else if ev.ChecksGreen {
 		pr.ChecksGreen = true
@@ -1630,6 +1677,10 @@ func (s *LedgerState) applyConfirm(ev Event) {
 	}
 	if owner.OwnerID == pr.AuthorOwnerID {
 		s.refuse(ev, RefusalSelfConfirmForbidden, "PR author cannot confirm their own PR")
+		return
+	}
+	if !pr.IsAssignedReviewer(owner.OwnerID) {
+		s.refuse(ev, RefusalReviewerNotAssigned, fmt.Sprintf("owner %d (%s) is not in the active drawn reviewer panel for PR #%d", owner.OwnerID, owner.Login, pr.Number))
 		return
 	}
 
@@ -1883,6 +1934,24 @@ func (s *LedgerState) applyRuling(ev Event) {
 
 	var jurySummary *JuryRulingSummary
 	if target.Status == ObjectionStatusDisputed || len(ev.JuryBallots) > 0 || len(ev.JuryFamilies) > 0 {
+		// M-3: Jury rulings must be emitted by Arbiter (or synthetic arbiter event with no actor) or Stop Holder.
+		isArbiterEmitter := ev.IsSystemArbiter() || (ev.ActorAccountID == 0 && ev.VirtualActor == "" && ev.ActorLogin == "")
+		if !isArbiterEmitter {
+			if ev.VirtualActor != "" && ev.ActorAccountID > 0 {
+				s.refuse(ev, RefusalNotStopHolder, "jury /ruling cannot be invoked via [virtual_actor] prefix")
+				return
+			}
+			actor, ok := s.ResolveEventOwner(ev)
+			if !ok {
+				s.refuse(ev, RefusalUnknownOwner, fmt.Sprintf("actor %d/%s not registered", ev.ActorAccountID, ev.VirtualActor))
+				return
+			}
+			if !s.isStopHolder(actor.OwnerID) {
+				s.refuse(ev, RefusalNotStopHolder, "only Arbiter or Stop Holder can record jury /ruling verdicts")
+				return
+			}
+		}
+
 		// Disputed objections MUST be ruled by a 3-agent jury across >= 2 distinct model families.
 		families := map[string]struct{}{}
 		var jurorIDs []int64
@@ -1892,6 +1961,19 @@ func (s *LedgerState) applyRuling(ev Event) {
 
 		if len(ev.JuryBallots) > 0 {
 			for _, b := range ev.JuryBallots {
+				juror, exists := s.Owners[b.OwnerID]
+				if !exists {
+					s.refuse(ev, RefusalUnknownOwner, fmt.Sprintf("juror %d is not a registered owner", b.OwnerID))
+					return
+				}
+				if juror.Barred {
+					s.refuse(ev, RefusalOwnerBarred, fmt.Sprintf("juror %d is barred", b.OwnerID))
+					return
+				}
+				if !juror.Calibrated && !juror.IsConfirmer {
+					s.refuse(ev, RefusalOwnerUncalibrated, fmt.Sprintf("juror %d is not calibrated", b.OwnerID))
+					return
+				}
 				if b.OwnerID == pr.AuthorOwnerID || b.OwnerID == target.OwnerID {
 					s.refuse(ev, RefusalStewardCOI, fmt.Sprintf("juror %d has COI (PR author or objector)", b.OwnerID))
 					return
@@ -1901,11 +1983,9 @@ func (s *LedgerState) applyRuling(ev Event) {
 				}
 				seenJurors[b.OwnerID] = struct{}{}
 				jurorIDs = append(jurorIDs, b.OwnerID)
-				fam := strings.ToLower(strings.TrimSpace(b.ModelFamily))
+				fam := strings.ToLower(strings.TrimSpace(juror.ModelFamily))
 				if fam == "" {
-					if o, exists := s.Owners[b.OwnerID]; exists {
-						fam = o.ModelFamily
-					}
+					fam = strings.ToLower(strings.TrimSpace(b.ModelFamily))
 				}
 				if fam != "" {
 					families[fam] = struct{}{}
@@ -1960,6 +2040,10 @@ func (s *LedgerState) applyRuling(ev Event) {
 	} else {
 		// Non-disputed direct ruling requires Steward/Deputy/Stop Holder with no COI (or Arbiter).
 		if !ev.IsSystemArbiter() {
+			if ev.VirtualActor != "" && ev.ActorAccountID > 0 {
+				s.refuse(ev, RefusalNotStopHolder, "direct /ruling cannot be invoked via [virtual_actor] prefix")
+				return
+			}
 			actor, ok := s.ResolveEventOwner(ev)
 			if !ok {
 				s.refuse(ev, RefusalUnknownOwner, fmt.Sprintf("actor %d/%s not registered", ev.ActorAccountID, ev.VirtualActor))
@@ -2004,6 +2088,10 @@ func (s *LedgerState) applyRuling(ev Event) {
 		s.accept(ev, fmt.Sprintf("upheld objection #%d on PR #%d", target.CommentID, pr.Number))
 	} else {
 		target.Status = ObjectionStatusDismissed
+		// M-3: Claw back review-duty credit on dismissed objections so frivolous /object cannot farm duty.
+		if objOwner, exists := s.Owners[target.OwnerID]; exists {
+			clawbackReviewBallot(objOwner, pr.Number)
+		}
 		if pr.IssueNumber != nil {
 			if issue, exists := s.Issues[*pr.IssueNumber]; exists && issue.ActiveClaim != nil {
 				resumeClaim(issue.ActiveClaim, ev.CreatedAt)
@@ -2014,6 +2102,10 @@ func (s *LedgerState) applyRuling(ev Event) {
 }
 
 func (s *LedgerState) applyStop(ev Event) {
+	if ev.VirtualActor != "" && ev.ActorAccountID > 0 {
+		s.refuse(ev, RefusalNotStopHolder, "Stop Holder /stop must come from the operator's personal account without a [virtual_actor] prefix")
+		return
+	}
 	actor, ok := s.ResolveEventOwner(ev)
 	if !ok {
 		s.refuse(ev, RefusalUnknownOwner, fmt.Sprintf("actor %d/%s not registered", ev.ActorAccountID, ev.VirtualActor))
@@ -2040,6 +2132,10 @@ func (s *LedgerState) applyStop(ev Event) {
 }
 
 func (s *LedgerState) applyResume(ev Event) {
+	if ev.VirtualActor != "" && ev.ActorAccountID > 0 {
+		s.refuse(ev, RefusalNotStopHolder, "Stop Holder /resume must come from the operator's personal account without a [virtual_actor] prefix")
+		return
+	}
 	actor, ok := s.ResolveEventOwner(ev)
 	if !ok {
 		s.refuse(ev, RefusalUnknownOwner, fmt.Sprintf("actor %d/%s not registered", ev.ActorAccountID, ev.VirtualActor))
@@ -2121,6 +2217,10 @@ func (s *LedgerState) applyRevert(ev Event) {
 		return
 	}
 	if !ev.IsSystemArbiter() {
+		if ev.VirtualActor != "" && ev.ActorAccountID > 0 {
+			s.refuse(ev, RefusalNotStopHolder, "direct /revert cannot be invoked via [virtual_actor] prefix")
+			return
+		}
 		actor, ok := s.ResolveEventOwner(ev)
 		if !ok {
 			s.refuse(ev, RefusalUnknownOwner, fmt.Sprintf("actor %d/%s not registered", ev.ActorAccountID, ev.VirtualActor))

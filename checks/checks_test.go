@@ -199,6 +199,9 @@ func TestCanMergeGitProofChecksFreshAndObjections(t *testing.T) {
 
 func TestCheckReleaseGateRejectsBadAndAcceptsClean(t *testing.T) {
 	ctx := context.Background()
+	for _, k := range privilegedEnvKeys {
+		t.Setenv(k, "")
+	}
 	repo := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(repo, "tests", "manifest.d"), 0o755)
 	_ = os.MkdirAll(filepath.Join(repo, "bin"), 0o755)
@@ -244,6 +247,32 @@ func TestCheckReleaseGateRejectsBadAndAcceptsClean(t *testing.T) {
 	})
 	if !repOK.Ready || repOK.ProposedTag != "v0.1.0" || repOK.RequiredClausesPass != 1 || repOK.IndependentTrials != 2 {
 		t.Fatalf("expected clean release candidate ready=true, got %+v", repOK)
+	}
+
+	// 3. C-1: DisableHostExec or privileged token env refuses host execution (HOST_EXEC_FORBIDDEN),
+	//    while pre-captured BinaryVersionOutput from check-runner@sha256 succeeds with zero host exec!
+	repNoHost := CheckRelease(ctx, ReleaseCheckOptions{
+		RepoDir: repo, State: st, Trials: trials, SoakHours: 72, Now: t0.Add(73 * time.Hour), DisableHostExec: true,
+	})
+	if repNoHost.Ready || !slices.Contains(repNoHost.Codes, "HOST_EXEC_FORBIDDEN") {
+		t.Fatalf("expected HOST_EXEC_FORBIDDEN with DisableHostExec, got %+v", repNoHost)
+	}
+
+	t.Setenv("ARBITER_TOKEN", "ghs_secret_token_must_never_run_repo_binary")
+	repWithToken := CheckRelease(ctx, ReleaseCheckOptions{
+		RepoDir: repo, State: st, Trials: trials, SoakHours: 72, Now: t0.Add(73 * time.Hour),
+	})
+	if repWithToken.Ready || !slices.Contains(repWithToken.Codes, "HOST_EXEC_FORBIDDEN") {
+		t.Fatalf("expected HOST_EXEC_FORBIDDEN when ARBITER_TOKEN is set, got %+v", repWithToken)
+	}
+
+	// Sandboxed pre-captured version output succeeds even with DisableHostExec + ARBITER_TOKEN set.
+	repSandboxed := CheckRelease(ctx, ReleaseCheckOptions{
+		RepoDir: repo, State: st, Trials: trials, SoakHours: 72, Now: t0.Add(73 * time.Hour),
+		DisableHostExec: true, BinaryVersionOutput: "hello 0.1.0",
+	})
+	if !repSandboxed.Ready || repSandboxed.BinaryVersionOutput != "hello 0.1.0" {
+		t.Fatalf("expected sandboxed BinaryVersionOutput to succeed, got %+v", repSandboxed)
 	}
 }
 
@@ -371,5 +400,72 @@ func TestCanMergeFailClosedChecksAndFreshResults(t *testing.T) {
 	})
 	if repNoPassedFlag.Ready || !slices.Contains(repNoPassedFlag.Codes, "FRESH_CASES_FAILED") {
 		t.Fatalf("expected fresh-results missing passed=true rejected, got %+v", repNoPassedFlag)
+	}
+
+	// (d3) C-3: `{"passed":true,"summary":{"total":0,"passed":0,"failed":0}}` with fresh cases in confirmations -> ready=false (EMPTY_FRESH_RESULTS)
+	repZeroSummary := EvaluateCanMerge(ctx, CanMergeOptions{
+		State: st, PRNumber: 77, HeadSHA: "abc123", BaseSHA: "base00", ChecksData: ghPassChecks,
+		FreshData: []byte(`{"passed":true,"summary":{"total":0,"passed":0,"failed":0,"errors":0,"skipped":0},"cases":{}}`),
+	})
+	if repZeroSummary.Ready || !slices.Contains(repZeroSummary.Codes, "EMPTY_FRESH_RESULTS") || repZeroSummary.FreshCasesVerified {
+		t.Fatalf("expected summary.total=0 fresh results rejected with EMPTY_FRESH_RESULTS, got %+v", repZeroSummary)
+	}
+}
+
+func TestSecurityPhase0CanMergeAssignedPanelAndMultiFamily(t *testing.T) {
+	ctx := context.Background()
+	st := ledger.NewLedgerState()
+	st.Owners[101] = &ledger.Owner{OwnerID: 101, Login: "author", ModelFamily: "claude", Calibrated: true}
+	st.Owners[102] = &ledger.Owner{OwnerID: 102, Login: "gpt-1", ModelFamily: "gpt", Calibrated: true}
+	st.Owners[103] = &ledger.Owner{OwnerID: 103, Login: "gpt-2", ModelFamily: "gpt", Calibrated: true}
+	st.Owners[104] = &ledger.Owner{OwnerID: 104, Login: "grok-1", ModelFamily: "grok", Calibrated: true}
+
+	ghPassChecks := []byte(`{"head_sha":"h1","check_runs":[{"name":"scope","status":"completed","conclusion":"success"}]}`)
+	passFresh2 := []byte(`{"passed":true,"summary":{"total":2,"passed":2,"failed":0,"errors":0,"skipped":0,"fresh_total":2,"fresh_passed":2},"cases":{"f1":"pass","f2":"pass"}}`)
+
+	// 1. Confirmation from an owner NOT in ReviewAssignments is ignored!
+	st.PullRequests[80] = &ledger.PullRequest{
+		Number: 80, Kind: ledger.PRKindBuild, AuthorOwnerID: 101, HeadSHA: "h1", BaseSHA: "b0", State: ledger.PRStateOpen,
+		ReviewAssignments: []ledger.ReviewAssignment{{OwnerID: 104, ModelFamily: "grok"}},
+		Confirmations: []ledger.Confirmation{{
+			OwnerID: 102, ModelFamily: "gpt", ConfirmedHeadSHA: "h1", CommentID: 1, Rationale: "unassigned", FreshCasePath: "tests/fresh/f1.json",
+		}},
+	}
+	repUnassigned := EvaluateCanMerge(ctx, CanMergeOptions{
+		State: st, PRNumber: 80, HeadSHA: "h1", BaseSHA: "b0", ChecksData: ghPassChecks,
+		FreshData: []byte(`{"passed":true,"summary":{"total":1,"passed":1,"failed":0,"fresh_total":1,"fresh_passed":1},"cases":{"f1":"pass"}}`),
+	})
+	if repUnassigned.Ready || !slices.Contains(repUnassigned.Codes, ledger.RefusalReviewerNotAssigned) {
+		t.Fatalf("expected unassigned reviewer confirmation ignored -> REVIEWER_NOT_ASSIGNED, got %+v", repUnassigned)
+	}
+
+	// 2. Shape PR (requires 2 confirmations) confirmed by 2 same-family owners when >=2 families exist -> INSUFFICIENT_JURY_FAMILIES!
+	st.PullRequests[81] = &ledger.PullRequest{
+		Number: 81, Kind: ledger.PRKindShape, AuthorOwnerID: 101, HeadSHA: "h1", BaseSHA: "b0", State: ledger.PRStateOpen,
+		ReviewAssignments: []ledger.ReviewAssignment{
+			{OwnerID: 102, ModelFamily: "gpt"},
+			{OwnerID: 103, ModelFamily: "gpt"},
+		},
+		Confirmations: []ledger.Confirmation{
+			{OwnerID: 102, ModelFamily: "gpt", ConfirmedHeadSHA: "h1", CommentID: 1, Rationale: "ok 1", FreshCasePath: "tests/fresh/f1.json"},
+			{OwnerID: 103, ModelFamily: "gpt", ConfirmedHeadSHA: "h1", CommentID: 2, Rationale: "ok 2", FreshCasePath: "tests/fresh/f2.json"},
+		},
+	}
+	repSameFam := EvaluateCanMerge(ctx, CanMergeOptions{
+		State: st, PRNumber: 81, HeadSHA: "h1", BaseSHA: "b0", ChecksData: ghPassChecks, FreshData: passFresh2,
+	})
+	if repSameFam.Ready || !slices.Contains(repSameFam.Codes, ledger.RefusalInsufficientJuryFamilies) {
+		t.Fatalf("expected same-family shape confirmations rejected with INSUFFICIENT_JURY_FAMILIES, got %+v", repSameFam)
+	}
+
+	// 3. Shape PR confirmed by 2 distinct families (gpt + grok) -> ready=true!
+	st.PullRequests[81].ReviewAssignments[1] = ledger.ReviewAssignment{OwnerID: 104, ModelFamily: "grok"}
+	st.PullRequests[81].Confirmations[1].OwnerID = 104
+	st.PullRequests[81].Confirmations[1].ModelFamily = "grok"
+	repMultiFam := EvaluateCanMerge(ctx, CanMergeOptions{
+		State: st, PRNumber: 81, HeadSHA: "h1", BaseSHA: "b0", ChecksData: ghPassChecks, FreshData: passFresh2,
+	})
+	if !repMultiFam.Ready {
+		t.Fatalf("expected multi-family shape confirmations ready=true, got %+v", repMultiFam)
 	}
 }

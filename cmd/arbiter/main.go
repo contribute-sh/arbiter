@@ -509,6 +509,8 @@ func runCheckRelease(args []string, stdout, stderr io.Writer) int {
 	trialsPath := fs.String("trials", "", "path to independent trials JSON")
 	checksPath := fs.String("checks", "", "optional path to test/sealed-case results JSON")
 	binaryCmd := fs.String("binary", "", "optional explicit binary command (space-separated) for --version check")
+	binaryVersionOut := fs.String("binary-version-output", "", "pre-captured --version output from sandboxed check-runner@sha256 (avoids host execution)")
+	noHostExec := fs.Bool("no-host-exec", false, "refuse to execute repository binaries on the host (fail closed unless --binary-version-output is provided)")
 	soakHours := fs.Float64("soak-hours", 72, "required soak window in hours")
 	nowStr := fs.String("now", "", "optional RFC3339 UTC timestamp for soak calculation")
 	outPath := fs.String("out", "", "optional path to write JSON report (always emits JSON to stdout)")
@@ -572,13 +574,15 @@ func runCheckRelease(args []string, stdout, stderr io.Writer) int {
 	defer cancel()
 
 	rep := checks.CheckRelease(ctx, checks.ReleaseCheckOptions{
-		RepoDir:   *repoDir,
-		State:     st,
-		Trials:    trialsDoc,
-		Cases:     casesMap,
-		BinaryCmd: binSlice,
-		SoakHours: *soakHours,
-		Now:       evalNow,
+		RepoDir:             *repoDir,
+		State:               st,
+		Trials:              trialsDoc,
+		Cases:               casesMap,
+		BinaryCmd:           binSlice,
+		BinaryVersionOutput: *binaryVersionOut,
+		DisableHostExec:     *noHostExec,
+		SoakHours:           *soakHours,
+		Now:                 evalNow,
 	})
 	if err := writeJSONOutput(*outPath, stdout, rep, true); err != nil {
 		fmt.Fprintf(stderr, "write check-release output: %v\n", err)

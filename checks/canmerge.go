@@ -205,12 +205,19 @@ func EvaluateCanMerge(ctx context.Context, opts CanMergeOptions) CanMergeReport 
 	rep.RequiredConfirmations = reqConfs
 
 	validConfOwners := make(map[int64]bool)
+	validConfFamilies := make(map[string]bool)
+	allConfsHaveFamily := true
+	unassignedSkipped := 0
 	hasFreshInConfirmations := false
 	var lastProof *gitproof.ProofResult
 	var sneakyProof *gitproof.ProofResult
 
 	for _, c := range pr.Confirmations {
 		if c.VoidedReason != "" {
+			continue
+		}
+		if !pr.IsAssignedReviewer(c.OwnerID) {
+			unassignedSkipped++
 			continue
 		}
 		if opts.RepoDir != "" && headSHA != "" && baseSHA != "" {
@@ -250,6 +257,17 @@ func EvaluateCanMerge(ctx context.Context, opts CanMergeOptions) CanMergeReport 
 			hasFreshInConfirmations = true
 		}
 		validConfOwners[c.OwnerID] = true
+		fam := strings.ToLower(strings.TrimSpace(c.ModelFamily))
+		if fam == "" {
+			if o, exists := opts.State.Owners[c.OwnerID]; exists {
+				fam = strings.ToLower(strings.TrimSpace(o.ModelFamily))
+			}
+		}
+		if fam != "" {
+			validConfFamilies[fam] = true
+		} else {
+			allConfsHaveFamily = false
+		}
 	}
 
 	if lastProof != nil {
@@ -260,8 +278,30 @@ func EvaluateCanMerge(ctx context.Context, opts CanMergeOptions) CanMergeReport 
 		if sneakyProof != nil && !sneakyProof.Preserved {
 			rep.CleanUpdateProof = sneakyProof
 			fail("CLEAN_UPDATE_REJECTED", fmt.Sprintf("confirmation does not cover head %s (%s: %s)", headSHA, sneakyProof.Reason, sneakyProof.Detail))
+		} else if unassignedSkipped > 0 {
+			fail(ledger.RefusalReviewerNotAssigned, fmt.Sprintf("PR #%d (%s) requires %d drawn reviewer confirmation(s), got %d (%d unassigned confirmation(s) ignored)", pr.Number, pr.Kind, reqConfs, rep.ValidConfirmations, unassignedSkipped))
 		} else {
 			fail(ledger.RefusalInsufficientConfirmations, fmt.Sprintf("PR #%d (%s) requires %d valid confirmation(s) covering %s, got %d", pr.Number, pr.Kind, reqConfs, headSHA, rep.ValidConfirmations))
+		}
+	} else if reqConfs >= 2 && allConfsHaveFamily && len(validConfFamilies) < 2 {
+		// Enforce G2 multi-family diversity when >=2 distinct families exist in the eligible owner pool.
+		availFams := make(map[string]bool)
+		var issueAuthorID int64
+		if pr.IssueNumber != nil {
+			if iss, exists := opts.State.Issues[*pr.IssueNumber]; exists {
+				issueAuthorID = iss.AuthorOwnerID
+			}
+		}
+		for _, o := range opts.State.Owners {
+			if o == nil || o.Barred || !o.Calibrated || o.OwnerID == pr.AuthorOwnerID || (issueAuthorID > 0 && o.OwnerID == issueAuthorID) {
+				continue
+			}
+			if f := strings.ToLower(strings.TrimSpace(o.ModelFamily)); f != "" {
+				availFams[f] = true
+			}
+		}
+		if len(availFams) >= 2 {
+			fail(ledger.RefusalInsufficientJuryFamilies, fmt.Sprintf("PR #%d (%s) requires confirmations from >= 2 distinct model families, got %d", pr.Number, pr.Kind, len(validConfFamilies)))
 		}
 	}
 
@@ -473,6 +513,18 @@ func EvaluateCanMerge(ctx context.Context, opts CanMergeOptions) CanMergeReport 
 				if fr.Summary.Total == 0 && fr.Summary.FreshTotal == 0 {
 					freshOK = false
 					fail("EMPTY_FRESH_RESULTS", "fresh-results summary reports 0 executed cases")
+				}
+				if hasFreshInConfirmations {
+					if fr.Summary.FreshTotal <= 0 {
+						freshOK = false
+						fail("EMPTY_FRESH_RESULTS", "fresh-results summary reports 0 executed fresh cases despite confirmation fresh-case requirement")
+					} else if fr.Summary.FreshPassed < fr.Summary.FreshTotal {
+						freshOK = false
+						fail("FRESH_CASES_FAILED", fmt.Sprintf("fresh-results passed only %d/%d fresh cases", fr.Summary.FreshPassed, fr.Summary.FreshTotal))
+					} else if rep.ValidConfirmations > 0 && fr.Summary.FreshTotal < rep.ValidConfirmations {
+						freshOK = false
+						fail("INSUFFICIENT_FRESH_CASES", fmt.Sprintf("fresh-results executed %d fresh case(s), fewer than %d valid confirmation(s)", fr.Summary.FreshTotal, rep.ValidConfirmations))
+					}
 				}
 			}
 			if len(fr.Cases) == 0 {
