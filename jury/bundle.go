@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/contribute-sh/arbiter/checks"
 	"github.com/contribute-sh/arbiter/gitproof"
 )
 
@@ -48,16 +49,18 @@ type RubricAnchors struct {
 // Contains ONLY unified code diff + structured Stage 0-2 gate JSON + rubric anchors.
 // Explicitly strips PR bodies, commit messages, CLAUDE.md/AGENTS.md, and changelog.d/ prose.
 type ReviewBundle struct {
-	StripProse       bool           `json:"strip_prose"`
-	BaseSHA          string         `json:"base_sha"`
-	HeadSHA          string         `json:"head_sha"`
-	IncludedFiles    []string       `json:"included_files"`
-	StrippedFiles    []string       `json:"stripped_files"`
-	StrippedChannels []string       `json:"stripped_channels"`
-	UnifiedDiff      string         `json:"unified_diff"`
-	DiffSHA256       string         `json:"diff_sha256"`
-	GateResults      map[string]any `json:"gate_results"`
-	RubricAnchors    RubricAnchors  `json:"rubric_anchors"`
+	StripProse        bool                      `json:"strip_prose"`
+	BaseSHA           string                    `json:"base_sha"`
+	HeadSHA           string                    `json:"head_sha"`
+	IncludedFiles     []string                  `json:"included_files"`
+	StrippedFiles     []string                  `json:"stripped_files"`
+	StrippedChannels  []string                  `json:"stripped_channels"`
+	UnifiedDiff       string                    `json:"unified_diff"`
+	DiffSHA256        string                    `json:"diff_sha256"`
+	HasThreatFindings bool                      `json:"has_threat_findings,omitempty"`
+	ThreatFindings    []checks.SanitizerFinding `json:"threat_findings,omitempty"`
+	GateResults       map[string]any            `json:"gate_results"`
+	RubricAnchors     RubricAnchors             `json:"rubric_anchors"`
 }
 
 // CanonicalCriteria lists the 6 quality criteria evaluated by the 3-juror panel.
@@ -177,7 +180,9 @@ func BuildReviewBundle(ctx context.Context, opts BundleOptions) (*ReviewBundle, 
 			return nil, err
 		}
 	}
-	diffSum := sha256.Sum256([]byte(unifiedDiff))
+	threatFindings := checks.ScanTextForThreats("unified_diff", unifiedDiff)
+	sanitizedDiff := checks.StripDangerousRunes(unifiedDiff)
+	diffSum := sha256.Sum256([]byte(sanitizedDiff))
 
 	gateMap := opts.GateData
 	if gateMap == nil && strings.TrimSpace(opts.GateJSONPath) != "" {
@@ -207,9 +212,11 @@ func BuildReviewBundle(ctx context.Context, opts BundleOptions) (*ReviewBundle, 
 			"AGENTS.md",
 			"changelog.d/",
 		},
-		UnifiedDiff:   unifiedDiff,
-		DiffSHA256:    "sha256:" + hex.EncodeToString(diffSum[:]),
-		GateResults:   cleanGate,
-		RubricAnchors: DefaultRubricAnchors(),
+		UnifiedDiff:       sanitizedDiff,
+		DiffSHA256:        "sha256:" + hex.EncodeToString(diffSum[:]),
+		HasThreatFindings: len(threatFindings) > 0,
+		ThreatFindings:    threatFindings,
+		GateResults:       cleanGate,
+		RubricAnchors:     DefaultRubricAnchors(),
 	}, nil
 }

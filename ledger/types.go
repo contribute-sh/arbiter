@@ -182,6 +182,7 @@ const (
 	RefusalMissingFreshCase             = "MISSING_FRESH_CASE"
 	RefusalHeadSHAMismatch              = "HEAD_SHA_MISMATCH"
 	RefusalAlreadyConfirmed             = "ALREADY_CONFIRMED"
+	RefusalReviewerNotAssigned          = "REVIEWER_NOT_ASSIGNED"
 	RefusalPRNotOpen                    = "PR_NOT_OPEN"
 	RefusalTargetPRNotMerged            = "TARGET_PR_NOT_MERGED"
 	RefusalInsufficientConfirmations    = "INSUFFICIENT_CONFIRMATIONS"
@@ -239,8 +240,9 @@ type Meta struct {
 	SchemaVersion          string     `json:"schema_version"`
 	SystemRepo             string     `json:"system_repo"`
 	GitHubRepoID           int64      `json:"github_repo_id"`
-	Mode                   string     `json:"mode"`
-	StopHolderOwnerID      int64      `json:"stop_holder_owner_id,omitempty"`
+	Mode                       string     `json:"mode"`
+	ClosedTestMachineAccountID int64      `json:"closed_test_machine_account_id,omitempty"`
+	StopHolderOwnerID          int64      `json:"stop_holder_owner_id,omitempty"`
 	StewardOwnerID         int64      `json:"steward_owner_id"`
 	DeputyOwnerID          int64      `json:"deputy_owner_id"`
 	TeamOwnerIDs           []int64    `json:"team_owner_ids"`
@@ -643,13 +645,14 @@ type PullRequest struct {
 	ReviewAssignments        []ReviewAssignment   `json:"review_assignments"`
 	RedrawCount              int                  `json:"redraw_count,omitempty"`
 	ChecksGreen              bool                 `json:"checks_green"`
-	ChecksHeadSHA            string               `json:"checks_head_sha,omitempty"`
-	RegressionHeadSHA        string               `json:"regression_head_sha,omitempty"`
-	RegressionCasesCommitted []string             `json:"regression_cases_committed,omitempty"`
-	Confirmations            []Confirmation       `json:"confirmations"`
-	Objections               []Objection          `json:"objections"`
-	MergeRecord              *MergeRecord         `json:"merge_record,omitempty"`
-	ShadowLLMCommitment      *ShadowLLMCommitment `json:"shadow_llm_commitment,omitempty"`
+	ChecksHeadSHA                 string               `json:"checks_head_sha,omitempty"`
+	RegressionHeadSHA             string               `json:"regression_head_sha,omitempty"`
+	RegressionCasesCommitted      []string             `json:"regression_cases_committed,omitempty"`
+	ObjectionFreshVerifiedHeadSHA string               `json:"objection_fresh_verified_head_sha,omitempty"`
+	Confirmations                 []Confirmation       `json:"confirmations"`
+	Objections                    []Objection          `json:"objections"`
+	MergeRecord                   *MergeRecord         `json:"merge_record,omitempty"`
+	ShadowLLMCommitment           *ShadowLLMCommitment `json:"shadow_llm_commitment,omitempty"`
 }
 
 // HasRegressionCaseForHead returns true if a regression case was committed on headSHA.
@@ -658,6 +661,20 @@ func (pr *PullRequest) HasRegressionCaseForHead(headSHA string) bool {
 		return false
 	}
 	return pr.RegressionHeadSHA == headSHA && len(pr.RegressionCasesCommitted) > 0
+}
+
+// IsAssignedReviewer returns true when no reviewers are assigned yet, or ownerID is an active
+// (non-redrawn) member of pr.ReviewAssignments.
+func (pr *PullRequest) IsAssignedReviewer(ownerID int64) bool {
+	if len(pr.ReviewAssignments) == 0 {
+		return true
+	}
+	for _, a := range pr.ReviewAssignments {
+		if a.OwnerID == ownerID && !a.Redrawn {
+			return true
+		}
+	}
+	return false
 }
 
 // ReleaseRecord records an audited release tag event.
@@ -722,13 +739,14 @@ type Event struct {
 	CommentBody    string    `json:"comment_body,omitempty"`
 
 	// init_system fields
-	SystemRepo        string  `json:"system_repo,omitempty"`
-	Mode              string  `json:"mode,omitempty"`
-	StopHolderOwnerID int64   `json:"stop_holder_owner_id,omitempty"`
-	StewardOwnerID    int64   `json:"steward_owner_id,omitempty"`
-	DeputyOwnerID     int64   `json:"deputy_owner_id,omitempty"`
-	TeamOwnerIDs      []int64 `json:"team_owner_ids,omitempty"`
-	RedrawHours       float64 `json:"redraw_hours,omitempty"`
+	SystemRepo                 string  `json:"system_repo,omitempty"`
+	Mode                       string  `json:"mode,omitempty"`
+	ClosedTestMachineAccountID int64   `json:"closed_test_machine_account_id,omitempty"`
+	StopHolderOwnerID          int64   `json:"stop_holder_owner_id,omitempty"`
+	StewardOwnerID             int64   `json:"steward_owner_id,omitempty"`
+	DeputyOwnerID              int64   `json:"deputy_owner_id,omitempty"`
+	TeamOwnerIDs               []int64 `json:"team_owner_ids,omitempty"`
+	RedrawHours                float64 `json:"redraw_hours,omitempty"`
 
 	// register_owner / link_machine / bar_owner / calibration / audit fields
 	OwnerID          int64             `json:"owner_id,omitempty"`
@@ -793,9 +811,10 @@ type Event struct {
 	FreshCasePath           string                 `json:"fresh_case_path,omitempty"`
 	FreshCase               *FreshCase             `json:"fresh_case,omitempty"`
 	Scores                  map[string]float64     `json:"scores,omitempty"`
-	ChecksGreen             bool                   `json:"checks_green,omitempty"`
-	RegressionCaseCommitted bool                   `json:"regression_case_committed,omitempty"`
-	RegressionCasePath      string                 `json:"regression_case_path,omitempty"`
+	ChecksGreen                 bool                   `json:"checks_green,omitempty"`
+	RegressionCaseCommitted     bool                   `json:"regression_case_committed,omitempty"`
+	RegressionCasePath          string                 `json:"regression_case_path,omitempty"`
+	ObjectionFreshCasesVerified bool                   `json:"objection_fresh_cases_verified,omitempty"`
 	ObjectionCommentID      int64                  `json:"objection_comment_id,omitempty"`
 	RulingOutcome           string                 `json:"ruling_outcome,omitempty"` // "uphold" | "dismiss"
 	JuryBallots             []JuryRulingBallot     `json:"jury_ballots,omitempty"`
@@ -893,19 +912,36 @@ func (s *LedgerState) ResolveOwnerByLogin(login string) (*Owner, bool) {
 }
 
 // ResolveEventOwner resolves the acting owner for an event, honoring [virtual_name] closed-test prefixes
-// as well as numeric GitHub personal/machine account IDs.
+// ONLY in closed_test mode and ONLY when posted by the authorized closed_test machine account (or synthetic
+// local test events with ActorAccountID == 0), preventing external GitHub users from spoofing owners on public repos.
 func (s *LedgerState) ResolveEventOwner(ev Event) (*Owner, bool) {
-	if ev.VirtualActor != "" && (s.Meta.Mode == ModeClosedTest || s.Meta.Mode == "") {
+	if ev.VirtualActor != "" {
+		if s.Meta.Mode != ModeClosedTest {
+			return nil, false
+		}
+		if ev.ActorAccountID > 0 {
+			authorizedMachine := false
+			if s.Meta.ClosedTestMachineAccountID > 0 {
+				authorizedMachine = ev.ActorAccountID == s.Meta.ClosedTestMachineAccountID
+			} else if _, isLinkedMachine := s.MachineToOwner[ev.ActorAccountID]; isLinkedMachine {
+				authorizedMachine = true
+			}
+			if !authorizedMachine {
+				return nil, false
+			}
+		}
 		if o, ok := s.ResolveOwnerByLogin(ev.VirtualActor); ok {
 			return o, true
 		}
+		return nil, false
 	}
 	if ev.ActorAccountID > 0 {
 		if o, ok := s.ResolveOwner(ev.ActorAccountID); ok {
 			return o, true
 		}
+		return nil, false
 	}
-	if ev.ActorLogin != "" && (s.Meta.Mode == ModeClosedTest || s.Meta.Mode == "" || ev.ActorAccountID == 0) {
+	if ev.ActorLogin != "" && (s.Meta.Mode == ModeClosedTest || ev.ActorAccountID == 0) {
 		if o, ok := s.ResolveOwnerByLogin(ev.ActorLogin); ok {
 			return o, true
 		}

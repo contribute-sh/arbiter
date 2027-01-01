@@ -118,3 +118,20 @@ func ScanTextForThreats(surface, text string) []SanitizerFinding {
 
 	return findings
 }
+
+// StripDangerousRunes removes BiDi, zero-width, Unicode tag, and suspicious control runes
+// from untrusted text while preserving normal whitespace (\n, \r, \t) and visible code characters.
+func StripDangerousRunes(text string) string {
+	if text == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(text))
+	for _, r := range text {
+		if isBiDiRune(r) || isZeroWidthRune(r) || isUnicodeTagRune(r) || isSuspiciousControlRune(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}

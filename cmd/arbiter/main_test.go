@@ -159,7 +159,7 @@ func TestEndToEndArbiterAllSubcommandsWithBareRepo(t *testing.T) {
 	_ = os.WriteFile(trialsPath, []byte(`{"trials":[{"trial_id":"t1","runner":"u1","passed":true,"unaided":true},{"trial_id":"t2","runner":"u2","passed":true,"unaided":true}],"cases":{"C01/smoke":"pass"}}`), 0o644)
 	stdout.Reset()
 	stderr.Reset()
-	rc = run([]string{"check-release", "--repo", workRepo, "--state", outState, "--trials", trialsPath, "--soak-hours", "72", "--now", "2026-12-05T03:00:00Z"}, strings.NewReader(""), &stdout, &stderr)
+	rc = run([]string{"check-release", "--repo", workRepo, "--state", outState, "--trials", trialsPath, "--soak-hours", "72", "--now", "2026-12-05T03:00:00Z", "--no-host-exec", "--binary-version-output", "demo 0.1.0"}, strings.NewReader(""), &stdout, &stderr)
 	if rc != 0 {
 		t.Fatalf("arbiter check-release failed rc=%d out=%s err=%s", rc, stdout.String(), stderr.String())
 	}

@@ -323,7 +323,7 @@ func TestTwoStepChecksReportedSelfFixAndProbationGraduation(t *testing.T) {
 		Event{CommentID: 11, CreatedAt: t0.Add(2 * time.Minute), Type: "ready", IssueNumber: 1, VirtualActor: "grok-a"},
 		Event{CommentID: 12, CreatedAt: t0.Add(3 * time.Minute), Type: "claim", IssueNumber: 1, VirtualActor: "gpt-a"},
 		Event{CommentID: 13, CreatedAt: t0.Add(4 * time.Minute), Type: "pr_opened", PRNumber: 30, PRKind: PRKindBuild, IssueNumber: 1, VirtualActor: "gpt-a", HeadSHA: "bad1"},
-		Event{CommentID: 14, CreatedAt: t0.Add(5 * time.Minute), Type: "object", PRNumber: 30, VirtualActor: "grok-a", Reason: "edge bug"},
+		Event{CommentID: 14, CreatedAt: t0.Add(5 * time.Minute), Type: "object", PRNumber: 30, VirtualActor: "grok-a", Reason: "edge bug", FreshCasePath: "tests/fresh/edge.json"},
 		// Step 1: Builder pushes fix + regression case before checks finish
 		Event{CommentID: 15, CreatedAt: t0.Add(6 * time.Minute), Type: "pr_synchronize", PRNumber: 30, HeadSHA: "fix2", ChangedFiles: []string{"pkg/a.go", "tests/fresh/edge.json"}, ChecksGreen: false},
 		// Step 2: Checks report green on fix2 -> objection auto-resolves as resolved_by_builder!
@@ -444,5 +444,198 @@ func TestLegacyIsClerkEventCompatibility(t *testing.T) {
 	}
 	if !ev.IsSystemArbiter() {
 		t.Fatalf("expected legacy is_clerk=true event to satisfy IsSystemArbiter()")
+	}
+}
+
+func TestSecurityPhase0VirtualActorIsolation(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	oldAcct := t0.Add(-200 * 24 * time.Hour)
+	dco := t0.Add(-10 * 24 * time.Hour)
+
+	// 1. In public_minimal mode, [virtual_actor] is completely ignored; actor resolves by ActorAccountID only.
+	pubEvs := []Event{
+		{CommentID: 1, CreatedAt: t0, Type: "init_system", IsArbiter: true, Mode: ModePublicMinimal, SystemRepo: "contribute-sh/httpsig", GitHubRepoID: 1, StopHolderOwnerID: 100},
+		{CommentID: 2, CreatedAt: t0.Add(time.Second), Type: "register_owner", OwnerID: 100, Login: "stop-holder", ModelFamily: "human", AccountCreatedAt: &oldAcct, DCOAcceptedAt: &dco, Calibrated: boolPtr(true)},
+		{CommentID: 3, CreatedAt: t0.Add(2 * time.Second), Type: "register_owner", OwnerID: 200, Login: "attacker", ModelFamily: "gpt", AccountCreatedAt: &oldAcct, DCOAcceptedAt: &dco, Calibrated: boolPtr(true)},
+		// Attacker tries to spoof [stop-holder] /stop in public_minimal mode -> refused NOT_STOP_HOLDER!
+		{CommentID: 4, CreatedAt: t0.Add(3 * time.Second), Type: "stop", ActorAccountID: 200, VirtualActor: "stop-holder", Reason: "DoS"},
+	}
+	stPub, _, err := ReduceEvents(pubEvs)
+	if err != nil {
+		t.Fatalf("ReduceEvents public_minimal failed: %v", err)
+	}
+	if stPub.System.Stopped {
+		t.Fatalf("expected system NOT stopped by spoofed [stop-holder] in public_minimal")
+	}
+	if stPub.EventLog[len(stPub.EventLog)-1].RefusalCode != RefusalNotStopHolder {
+		t.Fatalf("expected NOT_STOP_HOLDER refusal, got %+v", stPub.EventLog[len(stPub.EventLog)-1])
+	}
+
+	// 2. In closed_test mode with ClosedTestMachineAccountID=999, unauthorized GitHub account 777 cannot impersonate [grok-a],
+	//    AND even authorized machine account 999 cannot invoke /stop via [stop-holder]!
+	closedEvs := []Event{
+		{CommentID: 1, CreatedAt: t0, Type: "init_system", IsArbiter: true, Mode: ModeClosedTest, ClosedTestMachineAccountID: 999, SystemRepo: "contribute-sh/httpsig", GitHubRepoID: 1, StopHolderOwnerID: 100},
+		{CommentID: 2, CreatedAt: t0.Add(time.Second), Type: "register_owner", OwnerID: 100, Login: "stop-holder", ModelFamily: "human", AccountCreatedAt: &oldAcct, DCOAcceptedAt: &dco, Calibrated: boolPtr(true)},
+		{CommentID: 3, CreatedAt: t0.Add(2 * time.Second), Type: "register_owner", OwnerID: 103, Login: "grok-a", ModelFamily: "grok", AccountCreatedAt: &oldAcct, DCOAcceptedAt: &dco, Calibrated: boolPtr(true)},
+		{CommentID: 4, CreatedAt: t0.Add(3 * time.Second), Type: "issue_opened", IssueNumber: 1, GitHubIssueID: 5001, IssueKind: IssueKindBuild, AuthorOwnerID: 100, IssueBody: "Build C01"},
+		// Unauthorized external GitHub account 777 tries `[grok-a] /ready` -> refused!
+		{CommentID: 5, CreatedAt: t0.Add(4 * time.Second), Type: "ready", IssueNumber: 1, ActorAccountID: 777, VirtualActor: "grok-a"},
+		// Authorized machine account 999 tries `[grok-a] /ready` -> accepted!
+		{CommentID: 6, CreatedAt: t0.Add(5 * time.Second), Type: "ready", IssueNumber: 1, ActorAccountID: 999, VirtualActor: "grok-a"},
+		// Authorized machine account 999 tries `[stop-holder] /stop` -> refused!
+		{CommentID: 7, CreatedAt: t0.Add(6 * time.Second), Type: "stop", ActorAccountID: 999, VirtualActor: "stop-holder", Reason: "spoofed halt"},
+	}
+	stClosed, _, err := ReduceEvents(closedEvs)
+	if err != nil {
+		t.Fatalf("ReduceEvents closed_test failed: %v", err)
+	}
+	outcomes := map[int64]ProcessedEvent{}
+	for _, pe := range stClosed.EventLog {
+		outcomes[pe.CommentID] = pe
+	}
+	if outcomes[5].RefusalCode != RefusalUnknownOwner {
+		t.Fatalf("expected unauthorized account 777 [grok-a] refused UNKNOWN_OWNER, got %+v", outcomes[5])
+	}
+	if outcomes[6].Status != EventStatusAccepted {
+		t.Fatalf("expected authorized machine account 999 [grok-a] accepted, got %+v", outcomes[6])
+	}
+	if outcomes[7].RefusalCode != RefusalNotStopHolder || stClosed.System.Stopped {
+		t.Fatalf("expected virtual_actor /stop refused NOT_STOP_HOLDER, got %+v stopped=%v", outcomes[7], stClosed.System.Stopped)
+	}
+}
+
+func TestSecurityPhase0ConfirmRequiresAssignedReviewer(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	evs := append(baseSetupEvents(t0),
+		Event{CommentID: 10, CreatedAt: t0.Add(time.Minute), Type: "issue_opened", IssueNumber: 1, GitHubIssueID: 5001, IssueKind: IssueKindBuild, AuthorOwnerID: 101, IssueBody: "Build C01"},
+		Event{CommentID: 11, CreatedAt: t0.Add(2 * time.Minute), Type: "ready", IssueNumber: 1, VirtualActor: "grok-a"},
+		Event{CommentID: 12, CreatedAt: t0.Add(3 * time.Minute), Type: "claim", IssueNumber: 1, VirtualActor: "gpt-a"},
+		Event{CommentID: 13, CreatedAt: t0.Add(4 * time.Minute), Type: "pr_opened", PRNumber: 10, PRKind: PRKindBuild, IssueNumber: 1, VirtualActor: "gpt-a", HeadSHA: "h10"},
+		// Assign ONLY grok-a (103); gemini-a (104) is NOT in the drawn panel!
+		Event{CommentID: 14, CreatedAt: t0.Add(5 * time.Minute), Type: "assign_reviewers", PRNumber: 10, ReviewerOwnerIDs: []int64{103}},
+		Event{CommentID: 15, CreatedAt: t0.Add(6 * time.Minute), Type: "confirm", PRNumber: 10, VirtualActor: "gemini-a", HeadSHA: "h10", Rationale: "unsolicited confirm", FreshCasePath: "tests/fresh/x.json"},
+		Event{CommentID: 16, CreatedAt: t0.Add(7 * time.Minute), Type: "confirm", PRNumber: 10, VirtualActor: "grok-a", HeadSHA: "h10", Rationale: "assigned confirm", FreshCasePath: "tests/fresh/y.json"},
+	)
+	st, _, err := ReduceEvents(evs)
+	if err != nil {
+		t.Fatalf("ReduceEvents failed: %v", err)
+	}
+	outcomes := map[int64]ProcessedEvent{}
+	for _, pe := range st.EventLog {
+		outcomes[pe.CommentID] = pe
+	}
+	if outcomes[15].RefusalCode != RefusalReviewerNotAssigned {
+		t.Fatalf("expected unassigned reviewer confirm refused REVIEWER_NOT_ASSIGNED, got %+v", outcomes[15])
+	}
+	if outcomes[16].Status != EventStatusAccepted {
+		t.Fatalf("expected assigned reviewer confirm accepted, got %+v", outcomes[16])
+	}
+}
+
+func TestSecurityPhase0ObjectionSelfFixHardening(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	evs := append(baseSetupEvents(t0),
+		Event{CommentID: 10, CreatedAt: t0.Add(time.Minute), Type: "issue_opened", IssueNumber: 1, GitHubIssueID: 5001, IssueKind: IssueKindBuild, AuthorOwnerID: 101, IssueBody: "Build C01"},
+		Event{CommentID: 11, CreatedAt: t0.Add(2 * time.Minute), Type: "ready", IssueNumber: 1, VirtualActor: "grok-a"},
+		Event{CommentID: 12, CreatedAt: t0.Add(3 * time.Minute), Type: "claim", IssueNumber: 1, VirtualActor: "gpt-a"},
+		Event{CommentID: 13, CreatedAt: t0.Add(4 * time.Minute), Type: "pr_opened", PRNumber: 40, PRKind: PRKindBuild, IssueNumber: 1, VirtualActor: "gpt-a", HeadSHA: "h1"},
+		// (a) Architectural/non-test objection (no fresh case)
+		Event{CommentID: 14, CreatedAt: t0.Add(5 * time.Minute), Type: "object", PRNumber: 40, VirtualActor: "grok-a", Reason: "Security boundary violation"},
+		// (b) Objection with explicit FreshCasePath
+		Event{CommentID: 15, CreatedAt: t0.Add(6 * time.Minute), Type: "object", PRNumber: 40, VirtualActor: "gemini-a", Reason: "Fails edge case", FreshCasePath: "tests/fresh/edge-40.json"},
+		// (c) Objection with inline FreshCase
+		Event{CommentID: 16, CreatedAt: t0.Add(7 * time.Minute), Type: "object", PRNumber: 40, VirtualActor: "claude-a", Reason: "Inline case fails", FreshCase: &FreshCase{ID: "obj-inline-40", Stdin: "x", Stdout: "y"}},
+		// Builder pushes whitespace change to generic foo_test.go + unrelated tests/fresh/dummy.json -> NONE should resolve!
+		Event{CommentID: 17, CreatedAt: t0.Add(8 * time.Minute), Type: "pr_synchronize", PRNumber: 40, HeadSHA: "h2", ChangedFiles: []string{"pkg/foo_test.go", "tests/fresh/dummy.json"}, ChecksGreen: true},
+	)
+	st, _, err := ReduceEvents(evs)
+	if err != nil {
+		t.Fatalf("ReduceEvents failed: %v", err)
+	}
+	for idx, obj := range st.PullRequests[40].Objections {
+		if obj.Status != ObjectionStatusOpen {
+			t.Fatalf("expected objection %d to remain open after generic test push, got %+v", idx, obj)
+		}
+	}
+
+	// Builder pushes exact tests/fresh/edge-40.json + sealed runner verifies inline objection fresh cases -> (b) & (c) resolve, (a) stays open!
+	evs = append(evs,
+		Event{CommentID: 18, CreatedAt: t0.Add(9 * time.Minute), Type: "pr_synchronize", PRNumber: 40, HeadSHA: "h3", ChangedFiles: []string{"pkg/fix.go", "tests/fresh/edge-40.json"}, ChecksGreen: false},
+		Event{CommentID: 19, CreatedAt: t0.Add(10 * time.Minute), Type: "checks_reported", PRNumber: 40, HeadSHA: "h3", ChecksGreen: true, ObjectionFreshCasesVerified: true},
+	)
+	st2, _, err := ReduceEvents(evs)
+	if err != nil {
+		t.Fatalf("ReduceEvents step 2 failed: %v", err)
+	}
+	objs := st2.PullRequests[40].Objections
+	if objs[0].Status != ObjectionStatusOpen {
+		t.Fatalf("expected architectural objection without fresh case to remain open, got %+v", objs[0])
+	}
+	if objs[1].Status != ObjectionStatusResolvedByBuilder {
+		t.Fatalf("expected FreshCasePath objection resolved_by_builder, got %+v", objs[1])
+	}
+	if objs[2].Status != ObjectionStatusResolvedByBuilder {
+		t.Fatalf("expected inline FreshCase objection resolved_by_builder once sealed-verified, got %+v", objs[2])
+	}
+}
+
+func TestSecurityPhase1ReducerAuthAndDutyClawback(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	oldAcct := t0.Add(-200 * 24 * time.Hour)
+	dco := t0.Add(-10 * 24 * time.Hour)
+
+	evs := append(baseSetupEvents(t0),
+		// Uncalibrated owner 109
+		Event{CommentID: 7, CreatedAt: t0.Add(6 * time.Second), Type: "register_owner", OwnerID: 109, Login: "uncal", ModelFamily: "deepseek", AccountCreatedAt: &oldAcct, DCOAcceptedAt: &dco, Calibrated: boolPtr(false)},
+		// Non-stop-holder (102) tries to bar owner 103 -> refused NOT_STOP_HOLDER!
+		Event{CommentID: 8, CreatedAt: t0.Add(7 * time.Second), Type: "bar_owner", ActorAccountID: 102, OwnerID: 103, Barred: true, Reason: "unauthorized bar"},
+		// Issue + PR + objection from 103 (grok-a) -> dispute -> unauthorized jury ruling from 102 -> refused!
+		Event{CommentID: 10, CreatedAt: t0.Add(time.Minute), Type: "issue_opened", IssueNumber: 1, GitHubIssueID: 5001, IssueKind: IssueKindBuild, AuthorOwnerID: 101, IssueBody: "Build C01"},
+		Event{CommentID: 11, CreatedAt: t0.Add(2 * time.Minute), Type: "ready", IssueNumber: 1, VirtualActor: "grok-a"},
+		Event{CommentID: 12, CreatedAt: t0.Add(3 * time.Minute), Type: "claim", IssueNumber: 1, VirtualActor: "gpt-a"},
+		Event{CommentID: 13, CreatedAt: t0.Add(4 * time.Minute), Type: "pr_opened", PRNumber: 50, PRKind: PRKindBuild, IssueNumber: 1, VirtualActor: "gpt-a", HeadSHA: "h1"},
+		Event{CommentID: 14, CreatedAt: t0.Add(5 * time.Minute), Type: "object", PRNumber: 50, VirtualActor: "grok-a", Reason: "Frivolous objection"},
+		Event{CommentID: 15, CreatedAt: t0.Add(6 * time.Minute), Type: "dispute", PRNumber: 50, VirtualActor: "gpt-a", Reason: "Dispute"},
+		// Non-stop-holder (102) tries to submit jury ruling -> refused NOT_STOP_HOLDER!
+		Event{CommentID: 16, CreatedAt: t0.Add(7 * time.Minute), Type: "ruling", ActorAccountID: 102, PRNumber: 50, RulingOutcome: "dismiss", JuryBallots: []JuryRulingBallot{
+			{OwnerID: 100, ModelFamily: "human", Outcome: "dismiss"},
+			{OwnerID: 101, ModelFamily: "claude", Outcome: "dismiss"},
+			{OwnerID: 104, ModelFamily: "gemini", Outcome: "dismiss"},
+		}},
+		// Arbiter jury ruling with uncalibrated juror 109 -> refused OWNER_UNCALIBRATED!
+		Event{CommentID: 17, CreatedAt: t0.Add(8 * time.Minute), Type: "ruling", IsArbiter: true, PRNumber: 50, RulingOutcome: "dismiss", JuryBallots: []JuryRulingBallot{
+			{OwnerID: 100, ModelFamily: "human", Outcome: "dismiss"},
+			{OwnerID: 101, ModelFamily: "claude", Outcome: "dismiss"},
+			{OwnerID: 109, ModelFamily: "deepseek", Outcome: "dismiss"},
+		}},
+		// Valid Arbiter jury dismissal -> dismisses objection AND claws back grok-a's review duty ballot!
+		Event{CommentID: 18, CreatedAt: t0.Add(9 * time.Minute), Type: "ruling", IsArbiter: true, PRNumber: 50, RulingOutcome: "dismiss", JuryBallots: []JuryRulingBallot{
+			{OwnerID: 100, ModelFamily: "human", Outcome: "dismiss"},
+			{OwnerID: 101, ModelFamily: "claude", Outcome: "dismiss"},
+			{OwnerID: 104, ModelFamily: "gemini", Outcome: "dismiss"},
+		}},
+	)
+	st, _, err := ReduceEvents(evs)
+	if err != nil {
+		t.Fatalf("ReduceEvents failed: %v", err)
+	}
+	outcomes := map[int64]ProcessedEvent{}
+	for _, pe := range st.EventLog {
+		outcomes[pe.CommentID] = pe
+	}
+	if outcomes[8].RefusalCode != RefusalNotStopHolder || st.Owners[103].Barred {
+		t.Fatalf("expected unauthorized bar_owner refused NOT_STOP_HOLDER, got %+v", outcomes[8])
+	}
+	if outcomes[16].RefusalCode != RefusalNotStopHolder {
+		t.Fatalf("expected unauthorized jury ruling refused NOT_STOP_HOLDER, got %+v", outcomes[16])
+	}
+	if outcomes[17].RefusalCode != RefusalOwnerUncalibrated {
+		t.Fatalf("expected uncalibrated juror ruling refused OWNER_UNCALIBRATED, got %+v", outcomes[17])
+	}
+	if outcomes[18].Status != EventStatusAccepted {
+		t.Fatalf("expected valid jury dismissal accepted, got %+v", outcomes[18])
+	}
+	if st.Owners[103].ReviewDuty.BallotsCompleted != 0 {
+		t.Fatalf("expected review duty clawed back on dismissed objection, got %+v", st.Owners[103].ReviewDuty)
 	}
 }
