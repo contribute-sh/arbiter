@@ -252,3 +252,50 @@ func TestSecurityPhase1BundleThreatScanAndRuneStrip(t *testing.T) {
 		t.Fatalf("expected dangerous invisible runes stripped from UnifiedDiff, got %q", bundle.UnifiedDiff)
 	}
 }
+
+func TestReplacementDrawPreservesPanelFamilyDiversity(t *testing.T) {
+	st := ledger.NewLedgerState()
+	st.Owners[1] = &ledger.Owner{OwnerID: 1, Login: "author", ModelFamily: "claude", Calibrated: true}
+	st.Owners[2] = &ledger.Owner{OwnerID: 2, Login: "gpt-survive-1", ModelFamily: "gpt", Calibrated: true}
+	st.Owners[3] = &ledger.Owner{OwnerID: 3, Login: "gpt-survive-2", ModelFamily: "gpt", Calibrated: true}
+	st.Owners[4] = &ledger.Owner{OwnerID: 4, Login: "grok-silent", ModelFamily: "grok", Calibrated: true}
+	// Candidate pool: multiple gpt candidates AND one grok candidate.
+	// Across many seeds, count=1 replacement draw must ALWAYS pick the unseen family ("grok")
+	// to preserve panel-wide multi-family diversity alongside surviving gpt-survive-1 and gpt-survive-2.
+	st.Owners[5] = &ledger.Owner{OwnerID: 5, Login: "gpt-extra-1", ModelFamily: "gpt", Calibrated: true}
+	st.Owners[6] = &ledger.Owner{OwnerID: 6, Login: "gpt-extra-2", ModelFamily: "gpt", Calibrated: true}
+	st.Owners[7] = &ledger.Owner{OwnerID: 7, Login: "gpt-extra-3", ModelFamily: "gpt", Calibrated: true}
+	st.Owners[8] = &ledger.Owner{OwnerID: 8, Login: "grok-replace", ModelFamily: "grok", Calibrated: true}
+
+	st.PullRequests[42] = &ledger.PullRequest{
+		Number:        42,
+		Kind:          ledger.PRKindShape,
+		AuthorOwnerID: 1,
+		State:         ledger.PRStateOpen,
+		ReviewAssignments: []ledger.ReviewAssignment{
+			{OwnerID: 2, Login: "gpt-survive-1", ModelFamily: "gpt", Redrawn: false},
+			{OwnerID: 3, Login: "gpt-survive-2", ModelFamily: "gpt", Redrawn: false},
+			{OwnerID: 4, Login: "grok-silent", ModelFamily: "grok", Redrawn: true},
+		},
+	}
+
+	for _, seed := range []string{"seed-a", "seed-b", "seed-c", "seed-d", "seed-e"} {
+		res, err := DrawReviewers(DrawOptions{
+			State:        st,
+			PRNumber:     42,
+			Seed:         seed,
+			Count:        1,
+			MinFamilies:  2,
+			ExtraExclude: []string{"2", "3"},
+		})
+		if err != nil {
+			t.Fatalf("DrawReviewers(%s) failed: %v", seed, err)
+		}
+		if len(res.Reviewers) != 1 || res.Reviewers[0].OwnerID != 8 || res.Reviewers[0].ModelFamily != "grok" {
+			t.Fatalf("seed %s: expected replacement draw to pick grok-replace (8) to preserve panel diversity, got %+v", seed, res.Reviewers)
+		}
+		if !res.MultiFamilySatisfied {
+			t.Fatalf("seed %s: expected MultiFamilySatisfied=true across completed panel, got false", seed)
+		}
+	}
+}

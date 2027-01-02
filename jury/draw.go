@@ -179,35 +179,66 @@ func DrawReviewers(opts DrawOptions) (*DrawResult, error) {
 		return eligible[i].owner.OwnerID < eligible[j].owner.OwnerID
 	})
 
+	// Collect surviving active (non-redrawn) panel families so replacement draws
+	// (including count == 1) preserve >= MinFamilies diversity across the completed panel (G2).
+	existingActiveFamilies := make(map[string]struct{})
+	for _, a := range pr.ReviewAssignments {
+		if a.Redrawn {
+			continue
+		}
+		fam := strings.ToLower(strings.TrimSpace(a.ModelFamily))
+		if fam == "" {
+			if o, ok := opts.State.Owners[a.OwnerID]; ok && o != nil {
+				fam = strings.ToLower(strings.TrimSpace(o.ModelFamily))
+			}
+		}
+		if fam != "" {
+			existingActiveFamilies[fam] = struct{}{}
+		}
+	}
+
 	availFamilies := make(map[string]struct{})
 	for _, cand := range eligible {
 		availFamilies[cand.family] = struct{}{}
 	}
-	multiFamAvail := len(availFamilies) >= minFamilies
+	combinedAvailFamilies := make(map[string]struct{}, len(existingActiveFamilies)+len(availFamilies))
+	for f := range existingActiveFamilies {
+		combinedAvailFamilies[f] = struct{}{}
+	}
+	for f := range availFamilies {
+		combinedAvailFamilies[f] = struct{}{}
+	}
+	multiFamAvail := len(combinedAvailFamilies) >= minFamilies
 
 	selectedIdx := make(map[int]bool)
 	selected := make([]DrawnReviewer, 0, count)
 	chosenFamilies := make(map[string]struct{})
+	panelFamilies := make(map[string]struct{}, len(existingActiveFamilies)+count)
+	for f := range existingActiveFamilies {
+		panelFamilies[f] = struct{}{}
+	}
 
-	// Phase 1 (G2): Guarantee distinct model families first (up to min(count, minFamilies))
-	// by picking the highest-ranked eligible candidate from each unseen family in deterministic hash order.
-	if minFamilies > 1 && count > 1 && len(availFamilies) >= 2 {
-		targetDistinct := minFamilies
-		if targetDistinct > count {
-			targetDistinct = count
+	// Phase 1 (G2): Guarantee distinct model families across the completed panel first
+	// (including count == 1 replacement draws when surviving reviewers all share one family)
+	// by picking the highest-ranked eligible candidate from each unseen panel family in hash order.
+	if minFamilies > 1 && count >= 1 && len(combinedAvailFamilies) >= 2 && len(panelFamilies) < minFamilies {
+		targetPanelDistinct := minFamilies
+		if maxPossible := len(panelFamilies) + count; targetPanelDistinct > maxPossible {
+			targetPanelDistinct = maxPossible
 		}
-		if targetDistinct > len(availFamilies) {
-			targetDistinct = len(availFamilies)
+		if targetPanelDistinct > len(combinedAvailFamilies) {
+			targetPanelDistinct = len(combinedAvailFamilies)
 		}
 		for i, cand := range eligible {
-			if len(chosenFamilies) >= targetDistinct || len(selected) >= count {
+			if len(panelFamilies) >= targetPanelDistinct || len(selected) >= count {
 				break
 			}
-			if _, seen := chosenFamilies[cand.family]; seen {
+			if _, seen := panelFamilies[cand.family]; seen {
 				continue
 			}
 			selectedIdx[i] = true
 			chosenFamilies[cand.family] = struct{}{}
+			panelFamilies[cand.family] = struct{}{}
 			selected = append(selected, DrawnReviewer{
 				OwnerID:     cand.owner.OwnerID,
 				Login:       cand.owner.Login,
@@ -227,6 +258,7 @@ func DrawReviewers(opts DrawOptions) (*DrawResult, error) {
 		}
 		selectedIdx[i] = true
 		chosenFamilies[cand.family] = struct{}{}
+		panelFamilies[cand.family] = struct{}{}
 		selected = append(selected, DrawnReviewer{
 			OwnerID:     cand.owner.OwnerID,
 			Login:       cand.owner.Login,
@@ -246,7 +278,7 @@ func DrawReviewers(opts DrawOptions) (*DrawResult, error) {
 		warnings = append(warnings, fmt.Sprintf("only %d eligible reviewer(s) available (requested %d)", len(selected), count))
 	}
 	if !multiFamAvail {
-		warnings = append(warnings, fmt.Sprintf("only %d distinct model family(ies) available in eligible pool (min_families=%d)", len(availFamilies), minFamilies))
+		warnings = append(warnings, fmt.Sprintf("only %d distinct model family(ies) available in eligible pool (min_families=%d)", len(combinedAvailFamilies), minFamilies))
 	}
 
 	return &DrawResult{
@@ -258,7 +290,7 @@ func DrawReviewers(opts DrawOptions) (*DrawResult, error) {
 		DistinctFamilies:     distinctList,
 		DistinctFamilyCount:  len(distinctList),
 		MultiFamilyAvailable: multiFamAvail,
-		MultiFamilySatisfied: len(distinctList) >= minFamilies,
+		MultiFamilySatisfied: len(panelFamilies) >= minFamilies,
 		SufficientReviewers:  len(selected) >= count,
 		Excluded:             excluded,
 		Warnings:             warnings,
