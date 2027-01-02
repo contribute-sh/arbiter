@@ -1389,6 +1389,12 @@ func (s *LedgerState) applyAssignReviewers(ev Event) {
 		t := ts
 		pr.ReviewRequestedAt = &t
 	}
+	existingActive := make(map[int64]bool, len(pr.ReviewAssignments))
+	for _, a := range pr.ReviewAssignments {
+		if !a.Redrawn {
+			existingActive[a.OwnerID] = true
+		}
+	}
 	added := 0
 	for _, rid := range ev.ReviewerOwnerIDs {
 		owner, exists := s.Owners[rid]
@@ -1396,6 +1402,10 @@ func (s *LedgerState) applyAssignReviewers(ev Event) {
 			s.refuse(ev, RefusalUnknownOwner, fmt.Sprintf("reviewer %d not registered", rid))
 			return
 		}
+		if existingActive[owner.OwnerID] {
+			continue
+		}
+		existingActive[owner.OwnerID] = true
 		pr.ReviewAssignments = append(pr.ReviewAssignments, ReviewAssignment{
 			OwnerID:     owner.OwnerID,
 			Login:       owner.Login,
